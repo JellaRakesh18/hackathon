@@ -347,6 +347,34 @@ export const EmergenciesPage: React.FC = () => {
 
                   <p className="text-xs text-slate-300 leading-relaxed">{em.description}</p>
 
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                    <span>Operator: <b className="text-slate-200">{em.assignedOperator || 'Duty Desk'}</b></span>
+                    <span>•</span>
+                    <span>Assigned Unit: <b className="text-cyan-300">{em.assignedVehicleCode || 'Pending Assignment'}</b></span>
+                  </div>
+
+                  {em.timeline && em.timeline.length > 0 && (
+                    <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800/90 space-y-1.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-cyan-400 block">
+                        Incident Audit Timeline
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {em.timeline.map((step) => (
+                          <div
+                            key={step.id}
+                            className="px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px]"
+                            title={step.notes}
+                          >
+                            <span className="text-emerald-300 font-medium">{step.stage}</span>
+                            <span className="text-slate-500 ml-1.5">
+                              {new Date(step.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800/80 text-xs">
                     <div className="flex flex-wrap items-center gap-3 text-slate-300">
                       <span className="inline-flex items-center gap-1">

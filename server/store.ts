@@ -46,9 +46,18 @@ class PersistentStore {
       }
       if (fs.existsSync(STORE_PATH)) {
         const raw = fs.readFileSync(STORE_PATH, 'utf-8');
-        const parsed = JSON.parse(raw) as AppStateSnapshot;
+        const parsed = JSON.parse(raw) as Partial<AppStateSnapshot>;
         if (parsed && Array.isArray(parsed.emergencies) && Array.isArray(parsed.agents)) {
-          return parsed;
+          const defaults = createInitialState();
+          return {
+            ...defaults,
+            ...parsed,
+            facilities: parsed.facilities ?? defaults.facilities,
+            roadClosures: parsed.roadClosures ?? defaults.roadClosures,
+            sosReports: parsed.sosReports ?? defaults.sosReports,
+            distributionHistory: parsed.distributionHistory ?? defaults.distributionHistory,
+            auditLogs: parsed.auditLogs ?? defaults.auditLogs,
+          };
         }
       }
     } catch (err) {

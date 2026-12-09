@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BarChart3, Download, FileText } from 'lucide-react';
+import { BarChart3, Download, FileText, Printer } from 'lucide-react';
 import {
   Area,
   AreaChart,
@@ -22,16 +22,40 @@ const PIE_COLORS = ['#06b6d4', '#3b82f6', '#f97316', '#ef4444', '#10b981', '#a85
 export const AnalyticsPage: React.FC = () => {
   const { state, pushToast } = useApp();
   const [reportText, setReportText] = useState<string | null>(null);
+  const [regionFilter, setRegionFilter] = useState<string>('All');
+  const [dateFilter, setDateFilter] = useState<'24h' | '7d' | 'all'>('all');
 
   if (!state) return null;
 
+  const filteredEmergencies = state.emergencies.filter((e) => {
+    const matchRegion = regionFilter === 'All' || e.location.toLowerCase() === regionFilter.toLowerCase();
+    if (!matchRegion) return false;
+    if (dateFilter === 'all') return true;
+    const ageMs = Date.now() - new Date(e.reportedAt).getTime();
+    return dateFilter === '24h' ? ageMs <= 86400000 : ageMs <= 7 * 86400000;
+  });
+
   // 1. Emergency cases by type
   const emergencyTypeData = Array.from(
-    state.emergencies.reduce((map, e) => {
+    filteredEmergencies.reduce((map, e) => {
       map.set(e.type, (map.get(e.type) || 0) + 1);
       return map;
     }, new Map<string, number>())
   ).map(([name, value]) => ({ name, value }));
+
+  const regionalDistData = Array.from(
+    filteredEmergencies.reduce((map, e) => {
+      map.set(e.location, (map.get(e.location) || 0) + 1);
+      return map;
+    }, new Map<string, number>())
+  ).map(([city, incidents]) => ({ city, incidents }));
+
+  const totalCampCap = (state.facilities || [])
+    .filter((f) => f.kind === 'Shelter')
+    .reduce((sum, f) => sum + f.capacity, 0);
+  const totalCampOcc = (state.facilities || [])
+    .filter((f) => f.kind === 'Shelter')
+    .reduce((sum, f) => sum + f.occupied, 0);
 
   // 2. Supplies distributed
   const distributedMap = new Map<string, number>();
@@ -122,6 +146,33 @@ export const AnalyticsPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  const exportCsv = () => {
+    const header = ['ID', 'Title', 'Type', 'Location', 'Severity', 'Status', 'PeopleAffected', 'ReportedAt'];
+    const rows = filteredEmergencies.map((e) => [
+      e.id,
+      `"${e.title.replace(/"/g, '""')}"`,
+      e.type,
+      e.location,
+      e.severity,
+      e.status,
+      String(e.peopleAffected),
+      e.reportedAt,
+    ]);
+    const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `rescuenet-incidents-${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    pushToast({ title: 'CSV Exported', message: `Exported ${filteredEmergencies.length} incident rows.`, tone: 'success' });
+  };
+
+  const handlePrintPdf = () => {
+    window.print();
+  };
+
   const tooltipStyle = {
     backgroundColor: '#0f172a',
     borderColor: 'rgba(56,189,248,0.35)',
@@ -143,15 +194,77 @@ export const AnalyticsPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={regionFilter}
+            onChange={(e) => setRegionFilter(e.target.value)}
+            className="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
+          >
+            <option value="All">All Regions</option>
+            {['Vijayawada', 'Hyderabad', 'Chennai', 'Bengaluru', 'Anantapur'].map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+          <select
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value as '24h' | '7d' | 'all')}
+            className="rounded-xl bg-slate-900 border border-slate-700 px-3 py-1.5 text-xs text-slate-200"
+          >
+            <option value="all">All Dates</option>
+            <option value="24h">Last 24 Hours</option>
+            <option value="7d">Last 7 Days</option>
+          </select>
           <StatusBadge label="Simulated Analytics" tone="medium" />
+          <button
+            onClick={exportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 transition"
+          >
+            <Download className="w-3.5 h-3.5" /> CSV
+          </button>
+          <button
+            onClick={handlePrintPdf}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+          >
+            <Printer className="w-3.5 h-3.5" /> PDF / Print
+          </button>
           <button
             onClick={generateReport}
             className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110 transition"
           >
             <FileText className="w-4 h-4" />
-            Generate Operations Report
+            Generate Report
           </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-5 gap-3 text-xs">
+        <div className="glass-panel rounded-xl p-3">
+          <span className="text-slate-400">Filtered Emergencies</span>
+          <div className="text-lg font-bold text-white mt-0.5">{filteredEmergencies.length}</div>
+        </div>
+        <div className="glass-panel rounded-xl p-3">
+          <span className="text-slate-400">Critical / Resolved</span>
+          <div className="text-lg font-bold text-red-400 mt-0.5">
+            {filteredEmergencies.filter((e) => e.severity === 'Critical').length} /{' '}
+            <span className="text-emerald-400">{filteredEmergencies.filter((e) => e.status === 'Resolved').length}</span>
+          </div>
+        </div>
+        <div className="glass-panel rounded-xl p-3">
+          <span className="text-slate-400">Active Missions</span>
+          <div className="text-lg font-bold text-cyan-300 mt-0.5">
+            {state.deliveries.filter((d) => d.status !== 'Delivered').length}
+          </div>
+        </div>
+        <div className="glass-panel rounded-xl p-3">
+          <span className="text-slate-400">Relief Camp Occupancy</span>
+          <div className="text-lg font-bold text-purple-300 mt-0.5">
+            {totalCampOcc} / {totalCampCap || 1400}
+          </div>
+        </div>
+        <div className="glass-panel rounded-xl p-3">
+          <span className="text-slate-400">Regional Hubs Active</span>
+          <div className="text-lg font-bold text-emerald-300 mt-0.5">{regionalDistData.length}</div>
         </div>
       </div>
 

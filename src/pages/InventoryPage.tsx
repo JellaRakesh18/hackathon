@@ -261,21 +261,26 @@ export const InventoryPage: React.FC = () => {
             <table className="w-full text-xs text-left">
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400">
-                  <th className="py-2.5 pr-3">Product</th>
+                  <th className="py-2.5 pr-3">Product & Expiry</th>
                   <th className="py-2.5 px-2">Warehouse & Supplier</th>
-                  <th className="py-2.5 px-2">Stock Qty</th>
-                  <th className="py-2.5 px-2">Status</th>
+                  <th className="py-2.5 px-2">Available / Allocated</th>
+                  <th className="py-2.5 px-2">Required / Restock</th>
                   <th className="py-2.5 pl-2 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
                 {filtered.map((item) => {
                   const val = editingQty[item.id] ?? item.quantity;
+                  const reqQty = item.requiredQuantity ?? item.minThreshold * 2;
+                  const allocQty = item.allocatedQuantity ?? 0;
                   return (
                     <tr key={item.id} className="hover:bg-slate-900/40">
                       <td className="py-3 pr-3">
                         <div className="font-semibold text-white">{item.name}</div>
-                        <div className="text-[11px] text-cyan-400">{item.category}</div>
+                        <div className="text-[11px] text-cyan-400">
+                          {item.category}
+                          {item.expiryDate ? ` • Exp: ${item.expiryDate}` : ''}
+                        </div>
                       </td>
                       <td className="py-3 px-2">
                         <div className="text-slate-200">{item.warehouseLocation}</div>
@@ -294,8 +299,12 @@ export const InventoryPage: React.FC = () => {
                           />
                           <span className="text-slate-400">{item.unit}</span>
                         </div>
+                        <div className="text-[10px] text-slate-400 mt-1">
+                          Allocated: {allocQty} • Remaining: {Math.max(0, item.quantity - allocQty)}
+                        </div>
                       </td>
                       <td className="py-3 px-2">
+                        <div className="text-[11px] text-slate-300 mb-1">Req: {reqQty.toLocaleString()}</div>
                         <StatusBadge label={item.status} />
                       </td>
                       <td className="py-3 pl-2 text-right">
@@ -320,6 +329,51 @@ export const InventoryPage: React.FC = () => {
                 })}
               </tbody>
             </table>
+          </div>
+        </div>
+      </div>
+
+      {/* Distribution History & Restock Recommendations */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="glass-panel rounded-2xl p-5">
+          <h3 className="text-base font-bold text-white mb-3">Supply Distribution History</h3>
+          <div className="space-y-2.5 text-xs">
+            {(state.distributionHistory || []).map((entry) => (
+              <div key={entry.id} className="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-white">{entry.itemName} ({entry.quantity.toLocaleString()})</div>
+                  <div className="text-slate-400 mt-0.5">
+                    {entry.fromWarehouse} &rarr; {entry.toDestination} • {entry.vehicleCode}
+                  </div>
+                </div>
+                <span className="text-[10px] text-slate-500">
+                  {new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="glass-panel rounded-2xl p-5">
+          <h3 className="text-base font-bold text-white mb-3">AI Resource Allocation & Restock Advice</h3>
+          <div className="space-y-2.5 text-xs">
+            {lowStockItems.length === 0 ? (
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200">
+                All regional depots currently hold stock above minimum emergency thresholds.
+              </div>
+            ) : (
+              lowStockItems.map((i) => (
+                <div key={i.id} className="p-3 rounded-xl bg-slate-900/75 border border-orange-500/30">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-orange-200">{i.name}</span>
+                    <StatusBadge label={i.status} />
+                  </div>
+                  <p className="text-slate-300 mt-1">
+                    Recommended restock: +{Math.max(100, i.minThreshold * 2 - i.quantity)} {i.unit} to {i.warehouseLocation} from {i.supplierName}.
+                  </p>
+                </div>
+              ))
+            )}
           </div>
         </div>
       </div>

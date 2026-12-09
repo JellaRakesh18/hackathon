@@ -1,13 +1,17 @@
 import {
   AppStateSnapshot,
+  Coordinates,
   DeliveryStatus,
   EmergencyStatus,
   EmergencyType,
+  LiveWeatherTelemetry,
   MissionPlan,
   RequestStatus,
   SeverityLevel,
+  SosStatus,
   SupplierAvailability,
   SupplyCategory,
+  UserRole,
   VehicleStatus,
 } from '../../shared/types';
 
@@ -157,4 +161,84 @@ export const api = {
 
   markAllNotificationsRead: () =>
     request<AppStateSnapshot>('/api/notifications/read-all', { method: 'POST' }),
+
+  ackNotification: (id: string, actorRole: UserRole) =>
+    request<AppStateSnapshot>(`/api/notifications/${id}/ack`, {
+      method: 'PATCH',
+      body: JSON.stringify({ actorRole }),
+    }),
+
+  geocodeLocation: (q: string) =>
+    request<{
+      results: Array<{ displayName: string; lat: number; lng: number; source: string }>;
+    }>(`/api/map/geocode?q=${encodeURIComponent(q)}`),
+
+  getLiveWeather: () =>
+    request<{ reports: LiveWeatherTelemetry[]; fetchedAt: string }>('/api/weather/live'),
+
+  planSmartRoute: (payload: {
+    originCity: string;
+    destinationCity: string;
+    vehicleId?: string;
+  }) =>
+    request<{
+      primaryRoute: {
+        name: string;
+        distanceKm: number;
+        estimatedMinutes: number;
+        status: string;
+        avoidsClosures: string[];
+        waypoints: Coordinates[];
+      };
+      alternativeRoutes: Array<{
+        name: string;
+        distanceKm: number;
+        estimatedMinutes: number;
+        note: string;
+      }>;
+      closuresDetected: Array<{ id: string; roadName: string; status: string; reason: string }>;
+    }>('/api/routes/plan', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  dispatchSmartRoute: (payload: {
+    originCity: string;
+    destinationCity: string;
+    vehicleId?: string;
+    cargoSummary?: string;
+    actorRole: UserRole;
+  }) =>
+    request<AppStateSnapshot>('/api/routes/dispatch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  submitSos: (payload: {
+    category: EmergencyType;
+    location: string;
+    coordinates?: Coordinates;
+    description: string;
+    peopleAffected: number;
+    contact?: string;
+  }) =>
+    request<{ sos: unknown; state: AppStateSnapshot }>('/api/sos', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateSos: (
+    id: string,
+    payload: { status?: SosStatus; actorRole: UserRole; promoteToEmergency?: boolean }
+  ) =>
+    request<AppStateSnapshot>(`/api/sos/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  logAudit: (payload: { actorRole: UserRole; action: string; target: string; details: string }) =>
+    request<AppStateSnapshot>('/api/audit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };

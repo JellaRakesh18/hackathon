@@ -10,7 +10,12 @@ RescueNet AI is a full-stack, multi-agent Emergency Operations Centre web applic
 
 ## Core Capabilities
 
-- **Command Dashboard**: Real-time KPIs, interactive regional Leaflet map (emergencies, simulated flood zones, warehouses, suppliers, relief camps, delivery vehicles, and planned corridors), active convoy tracking, and simulated weather feeds across **Hyderabad, Vijayawada, Chennai, Bengaluru, and Anantapur**.
+- **Command Dashboard & Dedicated Full-Page Satellite Map (`/map`)**: Real-time KPIs, Esri World Imagery **Satellite / Street / Hybrid** views, **12 switchable GIS layers** (Emergencies, Critical Alerts, Flood Zones, Cyclone Watch, Relief Camps, Hospitals, Shelters, Warehouses, Vehicles, Supply Distribution, Active Routes, Weather), marker clustering, location search, live cursor coordinates, and full-screen mode.
+- **Weather Monitoring & AI Risk Analysis (`/risk`)**: Integrates verified live & 48h historical telemetry from **Open-Meteo** alongside clearly labeled simulated river/cyclone advisories and probabilistic regional risk scores.
+- **Isolated Disaster Simulation (`/simulation`)**: Run Flood, Cyclone, Heavy Rainfall, Supply Shortage, or Multi-Emergency simulations with Start/Pause/Reset/Compare Scenarios without mutating live operational records.
+- **Public SOS Portal (`/sos`)**: Map-click coordinate picker, automatic duplicate detection, masked contact privacy, and role-gated operator verification (`Submitted -> Under Review -> Verified -> Assigned -> Resolved`).
+- **Smart Route Planner & GPS Fleet (`/fleet`)**: Closure-aware routing avoiding blocked/hazardous roads, plus `All / Available / Assigned / In Transit / Maintenance` fleet filters.
+- **Incident Timelines, Multilingual Alerts (EN/TE/HI), RBAC & Offline Cache, Analytics (CSV/PDF), & 3D Digital Twin (`/twin`)**.
 - **7-Agent AI Swarm Control Centre**:
   1. **Emergency Detection Agent** — Classifies incident type, severity, affected population, and supply needs.
   2. **Weather Intelligence Agent** — Evaluates simulated rainfall, wind, and flood advisories.

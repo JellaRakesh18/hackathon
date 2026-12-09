@@ -1,18 +1,50 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { AppStateSnapshot } from '../../shared/types';
+import { AppStateSnapshot, LanguageCode, UserRole } from '../../shared/types';
 import { api } from '../services/api';
 
 export type NavPage =
   | 'dashboard'
+  | 'map'
+  | 'planner'
   | 'agents'
   | 'emergencies'
-  | 'planner'
+  | 'sos'
+  | 'fleet'
   | 'inventory'
   | 'suppliers'
-  | 'fleet'
   | 'requests'
+  | 'risk'
+  | 'simulation'
   | 'analytics'
-  | 'notifications';
+  | 'notifications'
+  | 'twin';
+
+const VALID_PAGES: NavPage[] = [
+  'dashboard',
+  'map',
+  'planner',
+  'agents',
+  'emergencies',
+  'sos',
+  'fleet',
+  'inventory',
+  'suppliers',
+  'requests',
+  'risk',
+  'simulation',
+  'analytics',
+  'notifications',
+  'twin',
+];
+
+function pageFromPathname(pathname: string): NavPage {
+  const clean = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (!clean) return 'dashboard';
+  if ((VALID_PAGES as string[]).includes(clean)) return clean as NavPage;
+  return 'dashboard';
+}
+
+const OFFLINE_CACHE_KEY = 'rescuenet_cached_state_v1';
 
 export interface ToastItem {
   id: string;
@@ -36,6 +68,13 @@ interface AppContextValue {
   toasts: ToastItem[];
   pushToast: (toast: Omit<ToastItem, 'id'>) => void;
   dismissToast: (id: string) => void;
+  role: UserRole;
+  setRole: (role: UserRole) => void;
+  language: LanguageCode;
+  setLanguage: (lang: LanguageCode) => void;
+  isOnline: boolean;
+  lastSyncedAt: string | null;
+  isCachedOffline: boolean;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -44,9 +83,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [state, setState] = useState<AppStateSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [activePage, setActivePage] = useState<NavPage>('dashboard');
+  const [activePage, setActivePageState] = useState<NavPage>(() =>
+    pageFromPathname(window.location.pathname)
+  );
   const [liveTickerEnabled, setLiveTickerEnabled] = useState(true);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [role, setRole] = useState<UserRole>('Administrator');
+  const [language, setLanguage] = useState<LanguageCode>('en');
+  const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isCachedOffline, setIsCachedOffline] = useState(false);
+
+  const setActivePage = useCallback((page: NavPage) => {
+    setActivePageState(page);
+    const targetPath = page === 'dashboard' ? '/' : `/${page}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({ page }, '', targetPath);
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      setActivePageState(pageFromPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -68,8 +130,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const snapshot = await api.getState();
       setState(snapshot);
       setError(null);
+      setIsOnline(true);
+      setIsCachedOffline(false);
+      setLastSyncedAt(new Date().toISOString());
+      try {
+        localStorage.setItem(
+          OFFLINE_CACHE_KEY,
+          JSON.stringify({ snapshot, savedAt: new Date().toISOString() })
+        );
+      } catch {
+        // Ignore quota errors
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reach RescueNet API');
+      setIsOnline(false);
+      const cached = localStorage.getItem(OFFLINE_CACHE_KEY);
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached) as { snapshot: AppStateSnapshot; savedAt: string };
+          setState(parsed.snapshot);
+          setLastSyncedAt(parsed.savedAt);
+          setIsCachedOffline(true);
+          setError(null);
+        } catch {
+          setError(err instanceof Error ? err.message : 'Unable to reach RescueNet API');
+        }
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to reach RescueNet API');
+      }
     } finally {
       setLoading(false);
     }
@@ -79,12 +166,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     refreshState();
   }, [refreshState]);
 
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      refreshState();
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setIsCachedOffline(true);
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, [refreshState]);
+
   const tickVehicles = useCallback(async () => {
+    if (!navigator.onLine) return;
     try {
       const next = await api.tickVehicles();
       setState(next);
+      setIsOnline(true);
+      setIsCachedOffline(false);
+      setLastSyncedAt(new Date().toISOString());
     } catch {
-      // Ignore transient polling failures
+      setIsOnline(false);
     }
   }, []);
 
@@ -97,14 +205,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [liveTickerEnabled, tickVehicles]);
 
   const resetDemoData = useCallback(async () => {
+    if (role !== 'Administrator' && role !== 'Emergency Operator') {
+      pushToast({
+        title: 'Permission Restricted',
+        message: 'Only Administrator or Emergency Operator can reset dataset.',
+        tone: 'warning',
+      });
+      return;
+    }
     const fresh = await api.resetState();
     setState(fresh);
+    setLastSyncedAt(new Date().toISOString());
     pushToast({
       title: 'Demo Data Reset',
       message: 'Restored Vijayawada Flood & South India emergency simulation seed.',
       tone: 'info',
     });
-  }, [pushToast]);
+  }, [pushToast, role]);
 
   return (
     <AppContext.Provider
@@ -123,6 +240,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         toasts,
         pushToast,
         dismissToast,
+        role,
+        setRole,
+        language,
+        setLanguage,
+        isOnline,
+        lastSyncedAt,
+        isCachedOffline,
       }}
     >
       {children}

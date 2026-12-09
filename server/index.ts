@@ -6,13 +6,17 @@ import express, { Request, Response } from 'express';
 import cors from 'cors';
 import {
   AlertNotification,
+  Coordinates,
   DeliveryOrder,
   Emergency,
   InventoryItem,
+  LiveWeatherTelemetry,
   ReliefRequest,
   SeverityLevel,
+  SosReport,
   Supplier,
   SupplyCategory,
+  UserRole,
 } from '../shared/types.js';
 import { store } from './store.js';
 import { getSupabaseStatus, supabaseWriter } from './supabaseClient.js';
@@ -69,32 +73,86 @@ app.get('/api/supabase/status', (_req: Request, res: Response) => {
 app.get('/api/map/config', (_req: Request, res: Response) => {
   const hasMaptiler = Boolean(process.env.MAPTILER_API_KEY);
 
-  if (hasMaptiler) {
-    res.json({
-      mode: 'authenticated-proxy',
-      provider: 'MapTiler Satellite Hybrid (Backend Proxy)',
-      tileUrl: '/api/map/tiles/{z}/{x}/{y}',
-      referenceUrl: null,
-      attribution: '&copy; MapTiler &copy; OpenStreetMap contributors | Simulated Overlay',
-      requiresKey: false,
-      keyConfigured: true,
-    });
+  const modes = {
+    satellite: {
+      provider: hasMaptiler ? 'MapTiler Satellite Hybrid (Proxy)' : 'Esri World Imagery (Satellite)',
+      tileUrl: hasMaptiler
+        ? '/api/map/tiles/{z}/{x}/{y}'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      referenceUrl: null as string | null,
+      attribution: hasMaptiler
+        ? '&copy; MapTiler &copy; OpenStreetMap contributors | Simulated Overlay'
+        : 'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community | Simulated Overlay',
+    },
+    street: {
+      provider: 'Esri World Street Map (Normal)',
+      tileUrl:
+        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      referenceUrl: null as string | null,
+      attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ, TomTom | Simulated Overlay',
+    },
+    hybrid: {
+      provider: hasMaptiler ? 'MapTiler Satellite Hybrid (Proxy)' : 'Esri World Imagery + Places & Roads (Hybrid)',
+      tileUrl: hasMaptiler
+        ? '/api/map/tiles/{z}/{x}/{y}'
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      referenceUrl: hasMaptiler
+        ? null
+        : 'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+      attribution:
+        'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics &amp; GIS User Community | Simulated Overlay',
+    },
+  };
+
+  res.json({
+    mode: hasMaptiler ? 'authenticated-proxy' : 'free-demo',
+    provider: modes.hybrid.provider,
+    tileUrl: modes.hybrid.tileUrl,
+    referenceUrl: modes.hybrid.referenceUrl,
+    attribution: modes.hybrid.attribution,
+    modes,
+    requiresKey: false,
+    keyConfigured: hasMaptiler,
+  });
+});
+
+app.get('/api/map/geocode', async (req: Request, res: Response) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) {
+    res.status(400).json({ error: 'Query must be at least 2 characters.' });
     return;
   }
 
-  // Free keyless satellite option: Esri World Imagery + Boundaries/Places reference labels
-  res.json({
-    mode: 'free-demo',
-    provider: 'Esri World Imagery (Satellite)',
-    tileUrl:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    referenceUrl:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-    attribution:
-      'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community | Simulated Overlay',
-    requiresKey: false,
-    keyConfigured: false,
-  });
+  const localMatches = Object.entries(CITY_COORDINATES)
+    .filter(([city]) => city.toLowerCase().includes(q.toLowerCase()))
+    .map(([city, coords]) => ({
+      displayName: `${city}, India (Local Hub)`,
+      lat: coords.lat,
+      lng: coords.lng,
+      source: 'Local Regional Index',
+    }));
+
+  try {
+    const url = `https://nominatim.openstreetmap.org/search?format=json&countrycodes=in&limit=5&q=${encodeURIComponent(q)}`;
+    const upstream = await fetch(url, {
+      headers: { 'User-Agent': 'RescueNetAI-EmergencyCommand/1.0' },
+    });
+    if (upstream.ok) {
+      const json = (await upstream.json()) as Array<{ display_name: string; lat: string; lon: string }>;
+      const remote = json.map((item) => ({
+        displayName: item.display_name,
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        source: 'OpenStreetMap Nominatim (Live)',
+      }));
+      res.json({ results: remote.length > 0 ? remote : localMatches });
+      return;
+    }
+  } catch {
+    // Fallback to local hub index
+  }
+
+  res.json({ results: localMatches });
 });
 
 app.get('/api/map/tiles/:z/:x/:y', async (req: Request, res: Response) => {
@@ -181,6 +239,23 @@ app.post('/api/emergencies', (req: Request, res: Response) => {
       description: description?.trim() || 'Reported via RescueNet Command Console (Simulated).',
       status: 'Active',
       reportedAt: new Date().toISOString(),
+      assignedOperator: 'Duty Operator',
+      timeline: [
+        {
+          id: `${id}-T1`,
+          stage: 'Emergency Reported',
+          timestamp: new Date().toISOString(),
+          actor: 'Command Intake',
+          notes: `Logged ${type || 'Flood'} incident in ${city} (${affected} affected).`,
+        },
+        {
+          id: `${id}-T2`,
+          stage: 'Mission Created',
+          timestamp: new Date().toISOString(),
+          actor: '7-Agent AI Swarm',
+          notes: 'Automated AI triage & supply recommendation generated (pending operator dispatch).',
+        },
+      ],
       isSimulated: true,
     };
 
@@ -227,7 +302,24 @@ app.patch('/api/emergencies/:id', (req: Request, res: Response) => {
     const target = draft.emergencies.find((e) => e.id === id);
     if (!target) return;
     found = true;
-    if (status) target.status = status;
+    if (status) {
+      target.status = status;
+      target.timeline = target.timeline || [];
+      target.timeline.push({
+        id: `${id}-T${target.timeline.length + 1}`,
+        stage:
+          status === 'Resolved'
+            ? 'Incident Closed'
+            : status === 'Contained'
+            ? 'Response Completed'
+            : status === 'Responding'
+            ? 'Vehicle Dispatched'
+            : 'Report Verified',
+        timestamp: new Date().toISOString(),
+        actor: 'Authorized Operator',
+        notes: `Incident status updated to ${status}.`,
+      });
+    }
     if (severity) target.severity = severity;
   });
 
@@ -782,6 +874,390 @@ app.patch('/api/notifications/:id/read', (req: Request, res: Response) => {
 app.post('/api/notifications/read-all', (_req: Request, res: Response) => {
   const next = store.update((draft) => {
     for (const n of draft.notifications) n.read = true;
+  });
+  res.json(next);
+});
+
+app.patch('/api/notifications/:id/ack', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { actorRole } = req.body || {};
+  const next = store.update((draft) => {
+    const n = draft.notifications.find((item) => item.id === id);
+    if (n) {
+      n.read = true;
+      n.acknowledged = true;
+      n.acknowledgedBy = actorRole || 'Operator';
+    }
+  });
+  res.json(next);
+});
+
+// ---------------- LIVE & HISTORICAL WEATHER (OPEN-METEO) ----------------
+function describeWmoCode(code: number): string {
+  if (code >= 95) return 'Thunderstorm / Squall';
+  if (code >= 80) return 'Heavy Rain Showers';
+  if (code >= 61) return 'Moderate / Steady Rain';
+  if (code >= 51) return 'Light Drizzle';
+  if (code >= 45) return 'Fog / Low Visibility';
+  if (code >= 2) return 'Partly / Mostly Cloudy';
+  return 'Clear / Fair Sky';
+}
+
+app.get('/api/weather/live', async (_req: Request, res: Response) => {
+  const cities = ['Vijayawada', 'Hyderabad', 'Chennai', 'Bengaluru', 'Anantapur'];
+  const s = store.getState();
+
+  const results: LiveWeatherTelemetry[] = await Promise.all(
+    cities.map(async (city) => {
+      const coords = CITY_COORDINATES[city];
+      const sim = s.weatherReports.find((w) => w.city === city);
+      try {
+        const url = `https://api.open-meteo.com/v1/forecast?latitude=${coords.lat}&longitude=${coords.lng}&current=temperature_2m,precipitation,wind_speed_10m,weather_code&hourly=precipitation&past_days=2&forecast_days=1`;
+        const resp = await fetch(url);
+        if (resp.ok) {
+          const data = (await resp.json()) as {
+            elevation?: number;
+            current?: {
+              time: string;
+              temperature_2m: number;
+              precipitation: number;
+              wind_speed_10m: number;
+              weather_code: number;
+            };
+            hourly?: { precipitation?: number[] };
+          };
+          const rainArr = data.hourly?.precipitation || [];
+          const past48hRainMm = Number(
+            rainArr.slice(0, 48).reduce((acc, v) => acc + (Number(v) || 0), 0).toFixed(1)
+          );
+          return {
+            city,
+            coordinates: coords,
+            temperatureC: data.current?.temperature_2m ?? 28,
+            precipitationMm: data.current?.precipitation ?? 0,
+            windSpeedKmh: data.current?.wind_speed_10m ?? 10,
+            elevationM: data.elevation ?? 40,
+            conditionLabel: describeWmoCode(data.current?.weather_code ?? 1),
+            past48hRainMm,
+            cycloneAdvisory: sim?.advisory || 'Simulated advisory: Nominal coastal monitoring.',
+            waterLevelStatus:
+              city === 'Vijayawada'
+                ? 'Simulated River Alert: Prakasam Barrage caution level'
+                : 'Simulated Basin Level: Normal',
+            dataSource: 'Open-Meteo Live Forecast API',
+            isLiveVerified: true,
+            lastUpdated: new Date().toISOString(),
+          };
+        }
+      } catch {
+        // Fallback below
+      }
+
+      return {
+        city,
+        coordinates: coords,
+        temperatureC: city === 'Anantapur' ? 37.5 : 29.0,
+        precipitationMm: sim?.rainfallMmHr ?? 0,
+        windSpeedKmh: sim?.windKmh ?? 18,
+        elevationM: 45,
+        conditionLabel: sim?.condition || 'Simulated Conditions',
+        past48hRainMm: (sim?.rainfallMmHr ?? 5) * 2.5,
+        cycloneAdvisory: sim?.advisory || 'Simulated fallback advisory.',
+        waterLevelStatus: 'Simulated Basin Telemetry',
+        dataSource: 'Simulated Weather Fallback',
+        isLiveVerified: false,
+        lastUpdated: new Date().toISOString(),
+      };
+    })
+  );
+
+  res.json({
+    reports: results,
+    fetchedAt: new Date().toISOString(),
+  });
+});
+
+// ---------------- SMART ROUTE PLANNER ----------------
+function distKm(a: Coordinates, b: Coordinates): number {
+  const R = 6371;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const h =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.max(8, Math.round(2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)) * 1.18));
+}
+
+app.post('/api/routes/plan', (req: Request, res: Response) => {
+  const { originCity, destinationCity, vehicleId } = req.body || {};
+  const s = store.getState();
+  const origin = resolveCityCoordinates(String(originCity || 'Hyderabad'));
+  const dest = resolveCityCoordinates(String(destinationCity || 'Vijayawada'));
+  const vehicle = s.vehicles.find((v) => v.id === vehicleId) || s.vehicles.find((v) => v.status === 'Available');
+
+  const baseKm = distKm(origin.coords, dest.coords);
+  const closures = s.roadClosures.filter(
+    (rc) =>
+      rc.city.toLowerCase() === dest.city.toLowerCase() ||
+      rc.city.toLowerCase() === origin.city.toLowerCase()
+  );
+  const hasBlocked = closures.some((c) => c.status === 'Blocked');
+  const hasHazard = closures.some((c) => c.status === 'Hazardous');
+
+  const directWaypoints: Coordinates[] = [
+    origin.coords,
+    {
+      lat: Number(((origin.coords.lat + dest.coords.lat) / 2).toFixed(4)),
+      lng: Number(((origin.coords.lng + dest.coords.lng) / 2).toFixed(4)),
+    },
+    dest.coords,
+  ];
+
+  const bypassWaypoints: Coordinates[] = [
+    origin.coords,
+    {
+      lat: Number(((origin.coords.lat + dest.coords.lat) / 2 + 0.14).toFixed(4)),
+      lng: Number(((origin.coords.lng + dest.coords.lng) / 2 - 0.16).toFixed(4)),
+    },
+    dest.coords,
+  ];
+
+  res.json({
+    primaryRoute: {
+      name: hasBlocked
+        ? `Elevated Peripheral Bypass: ${origin.city} -> ${dest.city} (Detour)`
+        : `Direct Highway Corridor: ${origin.city} -> ${dest.city}`,
+      distanceKm: hasBlocked ? Math.round(baseKm * 1.12) : baseKm,
+      estimatedMinutes: Math.round(((hasBlocked ? baseKm * 1.12 : baseKm) / (hasHazard ? 44 : 58)) * 60),
+      status: hasBlocked ? 'Planned (Bypass Avoiding Blocked Road)' : 'Planned',
+      avoidsClosures: closures.map((c) => `${c.roadName} (${c.status})`),
+      waypoints: hasBlocked ? bypassWaypoints : directWaypoints,
+    },
+    alternativeRoutes: [
+      {
+        name: `Secondary Outer Ring Spur (${origin.city} -> ${dest.city})`,
+        distanceKm: Math.round(baseKm * 1.22),
+        estimatedMinutes: Math.round(((baseKm * 1.22) / 50) * 60),
+        note: 'All-weather highway backup corridor (Simulated route estimate).',
+      },
+    ],
+    closuresDetected: closures,
+    assignedVehicle: vehicle || null,
+  });
+});
+
+app.post('/api/routes/dispatch', (req: Request, res: Response) => {
+  const { originCity, destinationCity, vehicleId, cargoSummary, actorRole } = req.body || {};
+  if (actorRole === 'Viewer') {
+    res.status(403).json({ error: 'Viewers cannot dispatch fleet vehicles.' });
+    return;
+  }
+  const origin = resolveCityCoordinates(String(originCity || 'Hyderabad'));
+  const dest = resolveCityCoordinates(String(destinationCity || 'Vijayawada'));
+
+  const next = store.update((draft) => {
+    const vehicle =
+      draft.vehicles.find((v) => v.id === vehicleId) ||
+      draft.vehicles.find((v) => v.status === 'Available');
+    if (!vehicle) return;
+
+    const baseKm = distKm(origin.coords, dest.coords);
+    const delId = `DEL-${Math.floor(320 + Math.random() * 670)}`;
+    const eta = Math.round((baseKm / 50) * 60);
+
+    const newOrder: DeliveryOrder = {
+      id: delId,
+      destinationName: `${dest.city} Emergency Sector`,
+      destinationCoords: dest.coords,
+      originName: `${origin.city} Logistics Hub`,
+      originCoords: origin.coords,
+      waypoints: [
+        origin.coords,
+        {
+          lat: Number(((origin.coords.lat + dest.coords.lat) / 2 + 0.1).toFixed(4)),
+          lng: Number(((origin.coords.lng + dest.coords.lng) / 2 - 0.1).toFixed(4)),
+        },
+        dest.coords,
+      ],
+      vehicleId: vehicle.id,
+      vehicleCode: vehicle.code,
+      cargoSummary: cargoSummary || 'Emergency Relief Supplies (Route Planner)',
+      items: [{ item: 'Food packets', quantity: 400 }],
+      status: 'Dispatched',
+      progressPercent: 10,
+      etaMinutes: eta,
+      routeStatus: 'Clear (Simulated)',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      isSimulated: true,
+    };
+
+    draft.deliveries.unshift(newOrder);
+    vehicle.status = 'Delivering';
+    vehicle.assignedDeliveryId = delId;
+    vehicle.assignedRouteName = `${origin.city} -> ${dest.city} Smart Route`;
+    vehicle.etaMinutes = eta;
+
+    draft.auditLogs.unshift({
+      id: `AUD-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actorRole: (actorRole as UserRole) || 'Logistics Manager',
+      action: 'SMART_ROUTE_DISPATCH',
+      target: delId,
+      details: `Dispatched ${vehicle.code} from ${origin.city} to ${dest.city} (~${baseKm} km).`,
+    });
+  });
+
+  res.status(201).json(next);
+});
+
+// ---------------- PUBLIC SOS REPORTING ----------------
+app.post('/api/sos', (req: Request, res: Response) => {
+  const { category, location, coordinates, description, peopleAffected, contact } = req.body || {};
+  if (!location || !description) {
+    res.status(400).json({ error: 'Location and description are required for SOS submission.' });
+    return;
+  }
+
+  const resolved = resolveCityCoordinates(String(location));
+  const coords: Coordinates =
+    coordinates && typeof coordinates.lat === 'number' && typeof coordinates.lng === 'number'
+      ? coordinates
+      : resolved.coords;
+
+  const rawContact = String(contact || '').trim();
+  const masked = rawContact
+    ? rawContact.length > 4
+      ? `${rawContact.slice(0, 3)}****${rawContact.slice(-4)}`
+      : '****'
+    : undefined;
+
+  let createdSos: SosReport | null = null;
+  const next = store.update((draft) => {
+    const duplicate =
+      draft.emergencies.find((e) => distKm(e.coordinates, coords) < 25) ||
+      draft.sosReports.find((s) => distKm(s.coordinates, coords) < 15);
+
+    createdSos = {
+      id: `SOS-${Math.floor(910 + Math.random() * 880)}`,
+      category: category || 'Flood',
+      location: String(location).trim(),
+      coordinates: coords,
+      description: String(description).trim(),
+      peopleAffected: Math.max(1, Number(peopleAffected) || 1),
+      contactProvided: Boolean(rawContact),
+      contactMasked: masked,
+      status: 'Submitted',
+      possibleDuplicateOf: duplicate ? duplicate.id : null,
+      submittedAt: new Date().toISOString(),
+      isSimulated: true,
+    };
+
+    draft.sosReports.unshift(createdSos);
+    draft.notifications.unshift(
+      createNotification(
+        'SOS Report',
+        'High',
+        `Unverified SOS Received: ${createdSos.id}`,
+        `${createdSos.category} near ${createdSos.location} (${createdSos.peopleAffected} people). Requires operator verification.`
+      )
+    );
+  });
+
+  res.status(201).json({ sos: createdSos, state: next });
+});
+
+app.patch('/api/sos/:id', (req: Request, res: Response) => {
+  const { id } = req.params;
+  const { status, actorRole, promoteToEmergency } = req.body || {};
+  if (actorRole === 'Viewer') {
+    res.status(403).json({ error: 'Viewer role cannot verify or assign SOS reports.' });
+    return;
+  }
+
+  let found = false;
+  const next = store.update((draft) => {
+    const sos = draft.sosReports.find((r) => r.id === id);
+    if (!sos) return;
+    found = true;
+
+    if (status) sos.status = status;
+    if (status === 'Verified' || status === 'Assigned') {
+      sos.verifiedBy = actorRole || 'Emergency Operator';
+    }
+
+    if (promoteToEmergency && !sos.assignedEmergencyId) {
+      const emgId = `EMG-${Math.floor(250 + Math.random() * 700)}`;
+      sos.assignedEmergencyId = emgId;
+      sos.status = 'Assigned';
+      draft.emergencies.unshift({
+        id: emgId,
+        title: `Verified SOS: ${sos.category} (${sos.location})`,
+        type: sos.category,
+        location: sos.location,
+        coordinates: sos.coordinates,
+        severity: sos.peopleAffected >= 50 ? 'Critical' : 'High',
+        peopleAffected: sos.peopleAffected,
+        requiredSupplies: [
+          { item: 'Drinking water', quantity: sos.peopleAffected * 3 },
+          { item: 'Food packets', quantity: sos.peopleAffected * 2 },
+        ],
+        description: `Promoted from verified SOS ${sos.id}: ${sos.description}`,
+        status: 'Active',
+        reportedAt: sos.submittedAt,
+        assignedOperator: actorRole || 'Emergency Operator',
+        timeline: [
+          {
+            id: `${emgId}-T1`,
+            stage: 'Emergency Reported',
+            timestamp: sos.submittedAt,
+            actor: 'Public SOS Portal',
+            notes: `Submitted as ${sos.id}.`,
+          },
+          {
+            id: `${emgId}-T2`,
+            stage: 'Report Verified',
+            timestamp: new Date().toISOString(),
+            actor: actorRole || 'Emergency Operator',
+            notes: 'SOS verified by duty operator and promoted to active incident.',
+          },
+        ],
+        isSimulated: true,
+      });
+    }
+
+    draft.auditLogs.unshift({
+      id: `AUD-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actorRole: (actorRole as UserRole) || 'Emergency Operator',
+      action: promoteToEmergency ? 'SOS_PROMOTED_TO_EMERGENCY' : 'SOS_STATUS_UPDATED',
+      target: id,
+      details: `SOS ${id} status -> ${sos.status}.`,
+    });
+  });
+
+  if (!found) {
+    res.status(404).json({ error: `SOS report ${id} not found.` });
+    return;
+  }
+  res.json(next);
+});
+
+// ---------------- AUDIT LOGGING ----------------
+app.post('/api/audit', (req: Request, res: Response) => {
+  const { actorRole, action, target, details } = req.body || {};
+  const next = store.update((draft) => {
+    draft.auditLogs.unshift({
+      id: `AUD-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actorRole: actorRole || 'Administrator',
+      action: String(action || 'ACTION'),
+      target: String(target || 'SYSTEM'),
+      details: String(details || ''),
+    });
+    draft.auditLogs = draft.auditLogs.slice(0, 80);
   });
   res.json(next);
 });

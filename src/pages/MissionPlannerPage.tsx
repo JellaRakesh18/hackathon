@@ -14,6 +14,7 @@ import {
 import { MissionPlan } from '../../shared/types';
 import { useApp } from '../context/AppContext';
 import { StatusBadge } from '../components/StatusBadge';
+import { TRANSLATIONS } from '../i18n/translations';
 import { api } from '../services/api';
 
 const PRESET_PROMPTS = [
@@ -32,11 +33,44 @@ const PRESET_PROMPTS = [
 ];
 
 export const MissionPlannerPage: React.FC = () => {
-  const { state, setState, pushToast } = useApp();
+  const { state, setState, pushToast, role, language } = useApp();
   const [prompt, setPrompt] = useState(PRESET_PROMPTS[0].text);
   const [autoDispatch, setAutoDispatch] = useState(false);
   const [running, setRunning] = useState(false);
   const [plan, setPlan] = useState<MissionPlan | null>(state?.lastSimulationPlan || null);
+  const t = TRANSLATIONS[language];
+
+  const handleAuthorizeDispatch = async () => {
+    if (role === 'Viewer') {
+      pushToast({
+        title: 'Authorization Required',
+        message: 'Viewer role cannot authorize high-impact dispatches.',
+        tone: 'warning',
+      });
+      return;
+    }
+    setRunning(true);
+    try {
+      const res = await api.runSwarmSimulation({ prompt, autoDispatch: true });
+      await api.logAudit({
+        actorRole: role,
+        action: 'MISSION_PLAN_APPROVED',
+        target: res.plan.id,
+        details: `Authorized AI dispatch for ${res.plan.emergencySummary.location}.`,
+      });
+      setState(res.state);
+      setPlan(res.plan);
+      pushToast({
+        title: 'Human Approval Recorded & Dispatched',
+        message: `${role} authorized fleet dispatch for ${res.plan.emergencySummary.location}.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({ title: 'Approval Failed', message: String(err), tone: 'error' });
+    } finally {
+      setRunning(false);
+    }
+  };
 
   const handleRunSimulation = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -333,10 +367,26 @@ export const MissionPlannerPage: React.FC = () => {
           </div>
 
           {/* 8. Final Response Plan */}
-          <div className="glass-panel rounded-2xl p-5 border-emerald-500/30 bg-gradient-to-r from-slate-900/90 via-emerald-950/15 to-slate-900/90">
-            <div className="flex items-center gap-2 mb-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
-              <h3 className="text-base font-bold text-white">8. Final Response Plan</h3>
+          <div className="glass-panel rounded-2xl p-5 border-emerald-500/30 bg-gradient-to-r from-slate-900/90 via-emerald-950/15 to-slate-900/90 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-base font-bold text-white">8. Final Response Plan & Human Approval Gate</h3>
+              </div>
+              {(!plan.dispatchedDeliveryIds || plan.dispatchedDeliveryIds.length === 0) ? (
+                <button
+                  onClick={handleAuthorizeDispatch}
+                  disabled={running || role === 'Viewer'}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-500/20 hover:brightness-110 disabled:opacity-40 transition"
+                >
+                  Authorize &amp; Dispatch Fleet ({role})
+                </button>
+              ) : (
+                <StatusBadge
+                  label={`Approved & Dispatched (${plan.dispatchedDeliveryIds.join(', ')})`}
+                  tone="success"
+                />
+              )}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
               {plan.finalResponsePlan.map((step, i) => (
@@ -344,6 +394,17 @@ export const MissionPlannerPage: React.FC = () => {
                   {step}
                 </div>
               ))}
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-cyan-500/25 text-xs space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-cyan-300">
+                  Draft Multilingual Public Alert ({t.langLabel}) — Requires Operator Approval
+                </span>
+                <StatusBadge label="Not Sent Automatically" tone="medium" />
+              </div>
+              <p className="text-slate-200">{t.alerts.evacuationTemplate}</p>
+              <p className="text-slate-400">{t.alerts.dispatchTemplate}</p>
             </div>
           </div>
         </div>

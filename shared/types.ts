@@ -36,8 +36,26 @@ export interface Emergency {
   description: string;
   status: EmergencyStatus;
   reportedAt: string;
+  assignedOperator?: string;
+  assignedVehicleCode?: string;
+  timeline?: IncidentTimelineEvent[];
   aiResponsePlan?: MissionPlan | null;
   isSimulated: boolean;
+}
+
+export interface IncidentTimelineEvent {
+  id: string;
+  stage:
+    | 'Emergency Reported'
+    | 'Report Verified'
+    | 'Mission Created'
+    | 'Resources Allocated'
+    | 'Vehicle Dispatched'
+    | 'Response Completed'
+    | 'Incident Closed';
+  timestamp: string;
+  actor: string;
+  notes: string;
 }
 
 export type StockStatus = 'Optimal' | 'Low Stock' | 'Critical Shortage';
@@ -47,8 +65,11 @@ export interface InventoryItem {
   name: string;
   category: SupplyCategory;
   quantity: number;
+  requiredQuantity?: number;
+  allocatedQuantity?: number;
   unit: string;
   minThreshold: number;
+  expiryDate?: string;
   supplierId: string;
   supplierName: string;
   warehouseLocation: string;
@@ -255,7 +276,9 @@ export type NotificationCategory =
   | 'Relief Request'
   | 'Delivery Completed'
   | 'Route Warning'
-  | 'AI Swarm';
+  | 'AI Swarm'
+  | 'SOS Report'
+  | 'Weather Alert';
 
 export interface AlertNotification {
   id: string;
@@ -265,7 +288,95 @@ export interface AlertNotification {
   message: string;
   timestamp: string;
   read: boolean;
+  acknowledged?: boolean;
+  acknowledgedBy?: string;
   isSimulated: boolean;
+}
+
+export type MapMode = 'satellite' | 'street' | 'hybrid';
+export type UserRole = 'Administrator' | 'Emergency Operator' | 'Logistics Manager' | 'Viewer';
+export type LanguageCode = 'en' | 'te' | 'hi';
+
+export type FacilityKind = 'Hospital' | 'Shelter' | 'Distribution Center';
+
+export interface FacilityNode {
+  id: string;
+  name: string;
+  kind: FacilityKind;
+  city: string;
+  coordinates: Coordinates;
+  capacity: number;
+  occupied: number;
+  status: 'Operational' | 'Near Capacity' | 'Standby';
+  contact: string;
+  isSimulated: boolean;
+}
+
+export interface RoadClosure {
+  id: string;
+  roadName: string;
+  city: string;
+  coordinates: Coordinates;
+  status: 'Blocked' | 'Hazardous';
+  reason: string;
+  dataType: 'Verified Closure (Demo Feed)' | 'Simulated Hazard';
+  reportedAt: string;
+}
+
+export type SosStatus = 'Submitted' | 'Under Review' | 'Verified' | 'Assigned' | 'Resolved';
+
+export interface SosReport {
+  id: string;
+  category: EmergencyType;
+  location: string;
+  coordinates: Coordinates;
+  description: string;
+  peopleAffected: number;
+  contactProvided: boolean;
+  contactMasked?: string;
+  status: SosStatus;
+  possibleDuplicateOf?: string | null;
+  verifiedBy?: string;
+  assignedEmergencyId?: string;
+  submittedAt: string;
+  isSimulated: boolean;
+}
+
+export interface DistributionLogEntry {
+  id: string;
+  itemName: string;
+  category: SupplyCategory;
+  quantity: number;
+  fromWarehouse: string;
+  toDestination: string;
+  timestamp: string;
+  vehicleCode: string;
+  isSimulated: boolean;
+}
+
+export interface LiveWeatherTelemetry {
+  city: string;
+  coordinates: Coordinates;
+  temperatureC: number;
+  precipitationMm: number;
+  windSpeedKmh: number;
+  elevationM: number;
+  conditionLabel: string;
+  past48hRainMm: number;
+  cycloneAdvisory: string;
+  waterLevelStatus: string;
+  dataSource: 'Open-Meteo Live Forecast API' | 'Simulated Weather Fallback';
+  isLiveVerified: boolean;
+  lastUpdated: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  timestamp: string;
+  actorRole: UserRole;
+  action: string;
+  target: string;
+  details: string;
 }
 
 export interface AppStateSnapshot {
@@ -279,6 +390,11 @@ export interface AppStateSnapshot {
   agentTimeline: AgentTimelineEvent[];
   weatherReports: WeatherReport[];
   notifications: AlertNotification[];
+  facilities: FacilityNode[];
+  roadClosures: RoadClosure[];
+  sosReports: SosReport[];
+  distributionHistory: DistributionLogEntry[];
+  auditLogs: AuditLogEntry[];
   lastSimulationPlan: MissionPlan | null;
   simulationNotice: string;
 }

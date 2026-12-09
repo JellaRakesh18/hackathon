@@ -8,30 +8,50 @@ import {
   Boxes,
   Building2,
   ClipboardList,
+  CloudLightning,
   Compass,
   Database,
+  FlaskConical,
+  Globe,
+  Layers3,
+  Map as MapIcon,
   Menu,
   Pause,
   Play,
+  RadioTower,
   RotateCcw,
+  Shield,
   ShieldAlert,
   Sparkles,
   Truck,
+  Wifi,
+  WifiOff,
   X,
 } from 'lucide-react';
+import { LanguageCode, UserRole } from '../../shared/types';
 import { NavPage, useApp } from '../context/AppContext';
+import { TRANSLATIONS } from '../i18n/translations';
 
-const NAV_ITEMS: Array<{ id: NavPage; label: string; icon: React.ComponentType<{ className?: string }>; badgeKey?: string }> = [
-  { id: 'dashboard', label: 'Command Dashboard', icon: Activity },
-  { id: 'agents', label: 'AI Agent Swarm', icon: Bot },
-  { id: 'planner', label: 'AI Mission Planner', icon: Sparkles },
-  { id: 'emergencies', label: 'Emergencies', icon: ShieldAlert, badgeKey: 'emergencies' },
-  { id: 'inventory', label: 'Supply Inventory', icon: Boxes, badgeKey: 'lowStock' },
-  { id: 'suppliers', label: 'Suppliers', icon: Building2 },
-  { id: 'fleet', label: 'Fleet & Vehicles', icon: Truck },
-  { id: 'requests', label: 'Relief Requests', icon: ClipboardList, badgeKey: 'pendingRequests' },
-  { id: 'analytics', label: 'Analytics & Reports', icon: BarChart3 },
-  { id: 'notifications', label: 'Notification Centre', icon: Bell, badgeKey: 'unreadAlerts' },
+const NAV_ITEMS: Array<{
+  id: NavPage;
+  icon: React.ComponentType<{ className?: string }>;
+  badgeKey?: string;
+}> = [
+  { id: 'dashboard', icon: Activity },
+  { id: 'map', icon: MapIcon },
+  { id: 'planner', icon: Sparkles },
+  { id: 'agents', icon: Bot },
+  { id: 'emergencies', icon: ShieldAlert, badgeKey: 'emergencies' },
+  { id: 'sos', icon: RadioTower, badgeKey: 'sos' },
+  { id: 'fleet', icon: Truck },
+  { id: 'inventory', icon: Boxes, badgeKey: 'lowStock' },
+  { id: 'suppliers', icon: Building2 },
+  { id: 'requests', icon: ClipboardList, badgeKey: 'pendingRequests' },
+  { id: 'risk', icon: CloudLightning },
+  { id: 'simulation', icon: FlaskConical },
+  { id: 'analytics', icon: BarChart3 },
+  { id: 'notifications', icon: Bell, badgeKey: 'unreadAlerts' },
+  { id: 'twin', icon: Layers3 },
 ];
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -43,9 +63,22 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     setLiveTickerEnabled,
     resetDemoData,
     tickVehicles,
+    role,
+    setRole,
+    language,
+    setLanguage,
+    isOnline,
+    isCachedOffline,
+    lastSyncedAt,
   } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [supaInfo, setSupaInfo] = useState<{ configured: boolean; projectRef: string | null; writeEnabled: boolean } | null>(null);
+  const [supaInfo, setSupaInfo] = useState<{
+    configured: boolean;
+    projectRef: string | null;
+    writeEnabled: boolean;
+  } | null>(null);
+
+  const t = TRANSLATIONS[language];
 
   useEffect(() => {
     fetch('/api/supabase/status')
@@ -61,6 +94,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     if (key === 'emergencies') {
       return state.emergencies.filter((e) => e.status === 'Active' || e.status === 'Responding').length;
     }
+    if (key === 'sos') {
+      return (state.sosReports || []).filter((s) => s.status === 'Submitted' || s.status === 'Under Review').length;
+    }
     if (key === 'lowStock') {
       return state.inventory.filter((i) => i.status !== 'Optimal').length;
     }
@@ -75,7 +111,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const navContent = (
     <div className="flex flex-col h-full">
-      <div className="p-5 border-b border-cyan-500/15">
+      <div className="p-4 border-b border-cyan-500/15">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shadow-lg shadow-cyan-500/25">
             <Compass className="w-6 h-6 text-white" />
@@ -85,16 +121,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <p className="text-[11px] text-cyan-300/80 font-medium">PS-02 Logistics Swarm</p>
           </div>
         </div>
-        <p className="mt-3 text-[11px] text-slate-400 leading-relaxed">
-          When Every Second Matters, AI Coordinates Every Move.
-        </p>
+        <p className="mt-2.5 text-[11px] text-slate-400 leading-relaxed">{t.subtitle}</p>
       </div>
 
-      <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+      <nav className="flex-1 overflow-y-auto p-2.5 space-y-1">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const active = activePage === item.id;
           const count = getBadgeCount(item.badgeKey);
+          const label = t.nav[item.id] || item.id;
           return (
             <button
               key={item.id}
@@ -102,20 +137,22 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 setActivePage(item.id);
                 setMobileOpen(false);
               }}
-              className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
+              className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] font-medium transition-all ${
                 active
                   ? 'bg-gradient-to-r from-cyan-500/20 to-blue-600/20 text-cyan-200 border border-cyan-400/35 shadow-sm'
                   : 'text-slate-300 hover:bg-slate-800/60 hover:text-white border border-transparent'
               }`}
             >
-              <span className="flex items-center gap-3">
-                <Icon className={`w-4 h-4 ${active ? 'text-cyan-400' : 'text-slate-400'}`} />
-                {item.label}
+              <span className="flex items-center gap-2.5 truncate">
+                <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-cyan-400' : 'text-slate-400'}`} />
+                <span className="truncate">{label}</span>
               </span>
               {count > 0 && (
                 <span
                   className={`px-2 py-0.5 text-[10px] font-semibold rounded-full ${
-                    item.badgeKey === 'unreadAlerts' || item.badgeKey === 'emergencies'
+                    item.badgeKey === 'unreadAlerts' ||
+                    item.badgeKey === 'emergencies' ||
+                    item.badgeKey === 'sos'
                       ? 'bg-red-500/25 text-red-300 border border-red-500/40'
                       : 'bg-amber-500/20 text-amber-300 border border-amber-500/35'
                   }`}
@@ -130,16 +167,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       <div className="p-3 border-t border-cyan-500/15 space-y-2 bg-slate-950/40">
         {supaInfo?.configured && (
-          <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200 flex items-center gap-2">
+          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200 flex items-center gap-2">
             <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             <span className="truncate">
-              Supabase: <b>{supaInfo.projectRef}</b> ({supaInfo.writeEnabled ? 'R/W' : 'Read'})
+              Supabase: <b>{supaInfo.projectRef}</b>
             </span>
           </div>
         )}
-        <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200/90 flex items-start gap-2">
+        <div className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200/90 flex items-start gap-2">
           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-          <span>Simulation Mode: Fictional Indian corridor demo dataset.</span>
+          <span>Simulation Mode: Fictional & live feeds clearly separated.</span>
         </div>
         <button
           onClick={resetDemoData}
@@ -178,7 +215,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-68 flex flex-col min-w-0">
-        <header className="sticky top-0 z-20 backdrop-blur-md bg-[#060b16]/85 border-b border-cyan-500/15 px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+        <header className="sticky top-0 z-20 backdrop-blur-md bg-[#060b16]/90 border-b border-cyan-500/15 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-3">
             <button
               onClick={() => setMobileOpen(true)}
@@ -189,49 +226,95 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </button>
             <div>
               <div className="flex items-center gap-2">
-                <span className="inline-flex h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
+                <span
+                  className={`inline-flex h-2 w-2 rounded-full ${
+                    isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'
+                  }`}
+                />
                 <span className="text-xs font-semibold uppercase tracking-wider text-cyan-300">
-                  Emergency Operations Centre
+                  {t.commandCenter}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 hidden sm:block">
-                Autonomous Emergency Response & Supply Chain Logistics Swarm (Simulated Environment)
-              </p>
+              <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1">
+                  {isOnline ? (
+                    <Wifi className="w-3 h-3 text-emerald-400" />
+                  ) : (
+                    <WifiOff className="w-3 h-3 text-amber-400" />
+                  )}
+                  {isCachedOffline ? 'Offline Cached Mode' : isOnline ? 'Synced' : 'Reconnecting'}
+                </span>
+                {lastSyncedAt && (
+                  <span className="hidden sm:inline">
+                    • Last sync {new Date(lastSyncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Language Selector */}
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs">
+              <Globe className="w-3.5 h-3.5 text-cyan-400" />
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value as LanguageCode)}
+                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer"
+                aria-label="Language"
+              >
+                <option value="en" className="bg-slate-900">English</option>
+                <option value="te" className="bg-slate-900">తెలుగు</option>
+                <option value="hi" className="bg-slate-900">हिन्दी</option>
+              </select>
+            </div>
+
+            {/* RBAC Role Switcher */}
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs">
+              <Shield className="w-3.5 h-3.5 text-purple-400" />
+              <select
+                value={role}
+                onChange={(e) => setRole(e.target.value as UserRole)}
+                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer"
+                aria-label="Operator Role"
+              >
+                <option value="Administrator" className="bg-slate-900">Administrator</option>
+                <option value="Emergency Operator" className="bg-slate-900">Emergency Operator</option>
+                <option value="Logistics Manager" className="bg-slate-900">Logistics Manager</option>
+                <option value="Viewer" className="bg-slate-900">Viewer (Read-Only)</option>
+              </select>
+            </div>
+
             <button
               onClick={() => setLiveTickerEnabled(!liveTickerEnabled)}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
+              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition ${
                 liveTickerEnabled
                   ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
                   : 'bg-slate-800/80 text-slate-400 border-slate-700'
               }`}
-              title="Toggle simulated GPS vehicle movement ticker"
             >
               {liveTickerEnabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-              {liveTickerEnabled ? 'Sim Telemetry: Live' : 'Sim Telemetry: Paused'}
+              {liveTickerEnabled ? 'Sim GPS: Live' : 'Sim GPS: Paused'}
             </button>
 
             <button
               onClick={tickVehicles}
-              className="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 hover:bg-cyan-500/25 transition"
+              className="hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-cyan-500/15 text-cyan-200 border border-cyan-500/30 hover:bg-cyan-500/25 transition"
             >
-              Step Fleet GPS
+              Step GPS
             </button>
 
             <button
-              onClick={() => setActivePage('planner')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/20 hover:brightness-110 transition"
+              onClick={() => setActivePage('map')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/35 transition"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              Run AI Planner
+              <MapIcon className="w-3.5 h-3.5 text-cyan-400" />
+              Full Map
             </button>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">{children}</main>
+        <main className="flex-1 p-4 sm:p-5 max-w-[1640px] w-full mx-auto">{children}</main>
       </div>
     </div>
   );

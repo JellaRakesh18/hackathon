@@ -4,15 +4,20 @@ import { AppProvider, useApp } from './context/AppContext';
 import { Layout } from './components/Layout';
 import { ToastContainer } from './components/ToastContainer';
 import { DashboardPage } from './pages/DashboardPage';
+import { MapPage } from './pages/MapPage';
 import { AgentsPage } from './pages/AgentsPage';
 import { MissionPlannerPage } from './pages/MissionPlannerPage';
 import { EmergenciesPage } from './pages/EmergenciesPage';
+import { SosPortalPage } from './pages/SosPortalPage';
 import { InventoryPage } from './pages/InventoryPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 import { FleetPage } from './pages/FleetPage';
 import { ReliefRequestsPage } from './pages/ReliefRequestsPage';
+import { WeatherRiskPage } from './pages/WeatherRiskPage';
+import { SimulationPage } from './pages/SimulationPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
+import { DigitalTwinPage } from './pages/DigitalTwinPage';
 
 const AppContent: React.FC = () => {
   const { activePage, loading, error, state, refreshState } = useApp();
@@ -47,12 +52,16 @@ const AppContent: React.FC = () => {
     switch (activePage) {
       case 'dashboard':
         return <DashboardPage />;
+      case 'map':
+        return <MapPage />;
       case 'agents':
         return <AgentsPage />;
       case 'planner':
         return <MissionPlannerPage />;
       case 'emergencies':
         return <EmergenciesPage />;
+      case 'sos':
+        return <SosPortalPage />;
       case 'inventory':
         return <InventoryPage />;
       case 'suppliers':
@@ -61,10 +70,16 @@ const AppContent: React.FC = () => {
         return <FleetPage />;
       case 'requests':
         return <ReliefRequestsPage />;
+      case 'risk':
+        return <WeatherRiskPage />;
+      case 'simulation':
+        return <SimulationPage />;
       case 'analytics':
         return <AnalyticsPage />;
       case 'notifications':
         return <NotificationsPage />;
+      case 'twin':
+        return <DigitalTwinPage />;
       default:
         return <DashboardPage />;
     }
