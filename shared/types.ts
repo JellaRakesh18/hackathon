@@ -297,6 +297,14 @@ export type MapMode = 'satellite' | 'street' | 'hybrid';
 export type UserRole = 'Administrator' | 'Emergency Operator' | 'Logistics Manager' | 'Viewer';
 export type LanguageCode = 'en' | 'te' | 'hi';
 
+export interface AuthUserProfile {
+  id: string;
+  email: string;
+  fullName: string;
+  role: UserRole;
+  createdAt?: string;
+}
+
 export type FacilityKind = 'Hospital' | 'Shelter' | 'Distribution Center';
 
 export interface FacilityNode {

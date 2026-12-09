@@ -14,6 +14,7 @@ import {
   FlaskConical,
   Globe,
   Layers3,
+  LogOut,
   Map as MapIcon,
   Menu,
   Pause,
@@ -24,13 +25,15 @@ import {
   ShieldAlert,
   Sparkles,
   Truck,
+  Users,
   Wifi,
   WifiOff,
   X,
 } from 'lucide-react';
-import { LanguageCode, UserRole } from '../../shared/types';
+import { LanguageCode } from '../../shared/types';
 import { NavPage, useApp } from '../context/AppContext';
 import { TRANSLATIONS } from '../i18n/translations';
+import { api } from '../services/api';
 
 const NAV_ITEMS: Array<{
   id: NavPage;
@@ -52,6 +55,7 @@ const NAV_ITEMS: Array<{
   { id: 'analytics', icon: BarChart3 },
   { id: 'notifications', icon: Bell, badgeKey: 'unreadAlerts' },
   { id: 'twin', icon: Layers3 },
+  { id: 'users', icon: Users },
 ];
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -64,7 +68,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     resetDemoData,
     tickVehicles,
     role,
-    setRole,
+    sessionUser,
+    signOut,
     language,
     setLanguage,
     isOnline,
@@ -81,13 +86,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const t = TRANSLATIONS[language];
 
   useEffect(() => {
-    fetch('/api/supabase/status')
-      .then((r) => (r.ok ? r.json() : null))
+    if (!sessionUser) return;
+    api
+      .getSupabaseStatus()
       .then((data) => {
         if (data) setSupaInfo(data);
       })
       .catch(() => {});
-  }, []);
+  }, [sessionUser]);
 
   const getBadgeCount = (key?: string): number => {
     if (!state || !key) return 0;
@@ -125,7 +131,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </div>
 
       <nav className="flex-1 overflow-y-auto p-2.5 space-y-1">
-        {NAV_ITEMS.map((item) => {
+        {NAV_ITEMS.filter((item) => item.id !== 'users' || role === 'Administrator').map((item) => {
           const Icon = item.icon;
           const active = activePage === item.id;
           const count = getBadgeCount(item.badgeKey);
@@ -269,21 +275,25 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               </select>
             </div>
 
-            {/* RBAC Role Switcher */}
-            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-slate-900 border border-slate-700 text-xs">
+            {/* Verified Role & User Badge */}
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900 border border-purple-500/30 text-xs">
               <Shield className="w-3.5 h-3.5 text-purple-400" />
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as UserRole)}
-                className="bg-transparent text-slate-200 text-xs focus:outline-none cursor-pointer"
-                aria-label="Operator Role"
-              >
-                <option value="Administrator" className="bg-slate-900">Administrator</option>
-                <option value="Emergency Operator" className="bg-slate-900">Emergency Operator</option>
-                <option value="Logistics Manager" className="bg-slate-900">Logistics Manager</option>
-                <option value="Viewer" className="bg-slate-900">Viewer (Read-Only)</option>
-              </select>
+              <span className="text-slate-200 font-medium hidden sm:inline">
+                {sessionUser?.fullName || sessionUser?.email}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 text-[10px] font-semibold">
+                {role}
+              </span>
             </div>
+
+            <button
+              onClick={signOut}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-red-500/15 hover:bg-red-500/25 text-red-200 border border-red-500/30 transition"
+              title="Sign out of RescueNet AI"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Logout</span>
+            </button>
 
             <button
               onClick={() => setLiveTickerEnabled(!liveTickerEnabled)}

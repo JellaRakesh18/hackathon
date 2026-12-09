@@ -20,6 +20,13 @@ import {
 } from '../shared/types.js';
 import { store } from './store.js';
 import { getSupabaseStatus, supabaseWriter } from './supabaseClient.js';
+import {
+  AuthenticatedRequest,
+  authenticateRequest,
+  createScopedClient,
+  getPublicAuthConfig,
+  requireRoles,
+} from './authMiddleware.js';
 import { CITY_COORDINATES, computeStockStatus } from './seedData.js';
 import { resolveCityCoordinates, runMultiAgentSwarm } from './agentEngine.js';
 
@@ -62,12 +69,116 @@ app.get('/api/health', (_req: Request, res: Response) => {
   });
 });
 
-app.get('/api/supabase/status', (_req: Request, res: Response) => {
+app.get('/api/supabase/status', authenticateRequest, (_req: Request, res: Response) => {
   res.json({
     ...getSupabaseStatus(),
     hydrated: store.isSupabaseHydrated(),
   });
 });
+
+// ---------------- SUPABASE AUTH & USER ROLE MANAGEMENT ----------------
+app.get('/api/auth/config', (_req: Request, res: Response) => {
+  res.json(getPublicAuthConfig());
+});
+
+app.get('/api/auth/me', authenticateRequest, (req: AuthenticatedRequest, res: Response) => {
+  res.json({ user: req.authUser });
+});
+
+app.get(
+  '/api/users',
+  authenticateRequest,
+  requireRoles('Administrator'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const client = supabaseWriter || createScopedClient(req.authUser!.accessToken);
+    if (!client) {
+      res.status(503).json({ error: 'Supabase client unavailable.' });
+      return;
+    }
+    const { data, error } = await client
+      .from('user_profiles')
+      .select('id, email, full_name, role, created_at')
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+
+    res.json({
+      users: (data || []).map((u) => ({
+        id: u.id,
+        email: u.email,
+        fullName: u.full_name,
+        role: u.role,
+        createdAt: u.created_at,
+      })),
+    });
+  }
+);
+
+app.patch(
+  '/api/users/:id/role',
+  authenticateRequest,
+  requireRoles('Administrator'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    const { role } = req.body || {};
+    const validRoles: UserRole[] = [
+      'Administrator',
+      'Emergency Operator',
+      'Logistics Manager',
+      'Viewer',
+    ];
+    if (!validRoles.includes(role)) {
+      res.status(400).json({ error: 'Invalid role specified.' });
+      return;
+    }
+    if (id === req.authUser!.id && role !== 'Administrator') {
+      res.status(400).json({ error: 'Administrators cannot demote their own active session.' });
+      return;
+    }
+
+    const client = supabaseWriter || createScopedClient(req.authUser!.accessToken);
+    if (!client) {
+      res.status(503).json({ error: 'Supabase client unavailable.' });
+      return;
+    }
+
+    const { data, error } = await client
+      .from('user_profiles')
+      .update({ role, updated_at: new Date().toISOString() })
+      .eq('id', id)
+      .select('id, email, full_name, role')
+      .single();
+
+    if (error) {
+      res.status(500).json({ error: error.message });
+      return;
+    }
+
+    store.update((draft) => {
+      draft.auditLogs.unshift({
+        id: `AUD-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole: req.authUser!.role,
+        action: 'USER_ROLE_UPDATED',
+        target: data.email || id,
+        details: `${req.authUser!.email} changed role of ${data.email} to ${role}.`,
+      });
+      draft.auditLogs = draft.auditLogs.slice(0, 80);
+    });
+
+    res.json({
+      user: {
+        id: data.id,
+        email: data.email,
+        fullName: data.full_name,
+        role: data.role,
+      },
+    });
+  }
+);
 
 // ---------------- SECURE MAP TILE CONFIG & PROXY ----------------
 app.get('/api/map/config', (_req: Request, res: Response) => {
@@ -186,21 +297,60 @@ app.get('/api/map/tiles/:z/:x/:y', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/state', (_req: Request, res: Response) => {
-  res.json(store.getState());
+function maskPhone(val: string): string {
+  if (!val) return '';
+  return val.length > 4 ? `****-${val.slice(-4)}` : '****';
+}
+
+app.get('/api/state', authenticateRequest, (req: AuthenticatedRequest, res: Response) => {
+  const s = store.getState();
+  if (req.authUser?.role === 'Viewer') {
+    res.json({
+      ...s,
+      vehicles: s.vehicles.map((v) => ({ ...v, driverPhone: maskPhone(v.driverPhone) })),
+      suppliers: s.suppliers.map((sup) => ({
+        ...sup,
+        contactPhone: maskPhone(sup.contactPhone),
+        contactEmail: 'restricted@viewer.redacted',
+      })),
+      reliefRequests: s.reliefRequests.map((r) => ({ ...r, contactPhone: maskPhone(r.contactPhone) })),
+      facilities: (s.facilities || []).map((f) => ({ ...f, contact: maskPhone(f.contact) })),
+    });
+    return;
+  }
+  res.json(s);
 });
 
-app.post('/api/reset', (_req: Request, res: Response) => {
-  const fresh = store.resetToSeed();
-  res.json(fresh);
-});
+app.post(
+  '/api/reset',
+  authenticateRequest,
+  requireRoles('Administrator'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const fresh = store.resetToSeed();
+    store.update((draft) => {
+      draft.auditLogs.unshift({
+        id: `AUD-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole: req.authUser!.role,
+        action: 'DEMO_DATA_RESET',
+        target: 'SYSTEM',
+        details: `${req.authUser!.email} reset demonstration dataset.`,
+      });
+    });
+    res.json(fresh);
+  }
+);
 
 // ---------------- EMERGENCIES ----------------
-app.get('/api/emergencies', (_req: Request, res: Response) => {
+app.get('/api/emergencies', authenticateRequest, (_req: Request, res: Response) => {
   res.json(store.getState().emergencies);
 });
 
-app.post('/api/emergencies', (req: Request, res: Response) => {
+app.post(
+  '/api/emergencies',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { title, type, location, severity, peopleAffected, requiredSupplies, description, autoDispatch } = req.body || {};
   if (!title || typeof title !== 'string' || title.trim().length < 3) {
     res.status(400).json({ error: 'Emergency title must be at least 3 characters.' });
@@ -293,7 +443,11 @@ app.post('/api/emergencies', (req: Request, res: Response) => {
   });
 });
 
-app.patch('/api/emergencies/:id', (req: Request, res: Response) => {
+app.patch(
+  '/api/emergencies/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { status, severity } = req.body || {};
   let found = false;
@@ -330,7 +484,11 @@ app.patch('/api/emergencies/:id', (req: Request, res: Response) => {
   res.json(next);
 });
 
-app.delete('/api/emergencies/:id', (req: Request, res: Response) => {
+app.delete(
+  '/api/emergencies/:id',
+  authenticateRequest,
+  requireRoles('Administrator'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   let removed = false;
   const next = store.update((draft) => {
@@ -349,11 +507,15 @@ app.delete('/api/emergencies/:id', (req: Request, res: Response) => {
 });
 
 // ---------------- INVENTORY ----------------
-app.get('/api/inventory', (_req: Request, res: Response) => {
+app.get('/api/inventory', authenticateRequest, (_req: Request, res: Response) => {
   res.json(store.getState().inventory);
 });
 
-app.post('/api/inventory', (req: Request, res: Response) => {
+app.post(
+  '/api/inventory',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { name, category, quantity, unit, minThreshold, supplierId, warehouseLocation } = req.body || {};
   if (!name || !category || !warehouseLocation) {
     res.status(400).json({ error: 'Product name, category, and warehouse location are required.' });
@@ -402,7 +564,11 @@ app.post('/api/inventory', (req: Request, res: Response) => {
   res.status(201).json(next);
 });
 
-app.patch('/api/inventory/:id', (req: Request, res: Response) => {
+app.patch(
+  '/api/inventory/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { quantity, minThreshold } = req.body || {};
   const qty = Number(quantity);
@@ -442,7 +608,11 @@ app.patch('/api/inventory/:id', (req: Request, res: Response) => {
   res.json(next);
 });
 
-app.delete('/api/inventory/:id', (req: Request, res: Response) => {
+app.delete(
+  '/api/inventory/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   let removed = false;
   const next = store.update((draft) => {
@@ -461,11 +631,15 @@ app.delete('/api/inventory/:id', (req: Request, res: Response) => {
 });
 
 // ---------------- SUPPLIERS ----------------
-app.get('/api/suppliers', (_req: Request, res: Response) => {
+app.get('/api/suppliers', authenticateRequest, (_req: Request, res: Response) => {
   res.json(store.getState().suppliers);
 });
 
-app.post('/api/suppliers', (req: Request, res: Response) => {
+app.post(
+  '/api/suppliers',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { name, location, products, contactPhone, contactEmail, availability, leadTimeHours } = req.body || {};
   if (!name || !location || !contactPhone) {
     res.status(400).json({ error: 'Supplier name, location, and contact phone are required.' });
@@ -494,7 +668,11 @@ app.post('/api/suppliers', (req: Request, res: Response) => {
   res.status(201).json(next);
 });
 
-app.patch('/api/suppliers/:id', (req: Request, res: Response) => {
+app.patch(
+  '/api/suppliers/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { availability, products } = req.body || {};
   let found = false;
@@ -515,11 +693,15 @@ app.patch('/api/suppliers/:id', (req: Request, res: Response) => {
 });
 
 // ---------------- VEHICLES & FLEET ----------------
-app.get('/api/vehicles', (_req: Request, res: Response) => {
+app.get('/api/vehicles', authenticateRequest, (_req: Request, res: Response) => {
   res.json(store.getState().vehicles);
 });
 
-app.post('/api/vehicles', (req: Request, res: Response) => {
+app.post(
+  '/api/vehicles',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { code, type, driverName, driverPhone, currentLocation, capacityKg } = req.body || {};
   if (!code || !driverName || !currentLocation) {
     res.status(400).json({ error: 'Vehicle code, driver name, and current location are required.' });
@@ -549,7 +731,11 @@ app.post('/api/vehicles', (req: Request, res: Response) => {
   res.status(201).json(next);
 });
 
-app.patch('/api/vehicles/:id', (req: Request, res: Response) => {
+app.patch(
+  '/api/vehicles/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { status, currentLocation } = req.body || {};
   let found = false;
@@ -579,7 +765,11 @@ app.patch('/api/vehicles/:id', (req: Request, res: Response) => {
 });
 
 // Advance simulated GPS telemetry along active delivery waypoints
-app.post('/api/vehicles/tick', (_req: Request, res: Response) => {
+app.post(
+  '/api/vehicles/tick',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (_req: AuthenticatedRequest, res: Response) => {
   const next = store.update((draft) => {
     for (const del of draft.deliveries) {
       if (del.status === 'Delivered') continue;
@@ -637,11 +827,15 @@ app.post('/api/vehicles/tick', (_req: Request, res: Response) => {
 });
 
 // ---------------- RELIEF REQUESTS ----------------
-app.get('/api/relief-requests', (_req: Request, res: Response) => {
+app.get('/api/relief-requests', authenticateRequest, (_req: Request, res: Response) => {
   res.json(store.getState().reliefRequests);
 });
 
-app.post('/api/relief-requests', (req: Request, res: Response) => {
+app.post(
+  '/api/relief-requests',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { campName, location, requiredSupplies, priority, contactName, contactPhone, notes } = req.body || {};
   if (!campName || !location || !contactPhone) {
     res.status(400).json({ error: 'Camp name, location, and contact phone are required.' });
@@ -680,7 +874,11 @@ app.post('/api/relief-requests', (req: Request, res: Response) => {
   res.status(201).json(next);
 });
 
-app.patch('/api/relief-requests/:id', (req: Request, res: Response) => {
+app.patch(
+  '/api/relief-requests/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { status, vehicleId } = req.body || {};
   let found = false;
@@ -747,11 +945,15 @@ app.patch('/api/relief-requests/:id', (req: Request, res: Response) => {
 });
 
 // ---------------- DELIVERIES ----------------
-app.get('/api/deliveries', (_req: Request, res: Response) => {
+app.get('/api/deliveries', authenticateRequest, (_req: Request, res: Response) => {
   res.json(store.getState().deliveries);
 });
 
-app.patch('/api/deliveries/:id', (req: Request, res: Response) => {
+app.patch(
+  '/api/deliveries/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { status, progressPercent } = req.body || {};
   let found = false;
@@ -804,8 +1006,18 @@ app.patch('/api/deliveries/:id', (req: Request, res: Response) => {
 });
 
 // ---------------- AI AGENT SWARM SIMULATION ----------------
-app.post('/api/agents/simulate', (req: Request, res: Response) => {
-  const { prompt, autoDispatch, scenario } = req.body || {};
+app.post(
+  '/api/agents/simulate',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { prompt, autoDispatch, scenario } = req.body || {};
+    if (autoDispatch && req.authUser?.role === 'Emergency Operator') {
+      res.status(403).json({
+        error: 'Emergency Operators can generate plans, but fleet dispatch requires Administrator or Logistics Manager approval.',
+      });
+      return;
+    }
   const effectivePrompt =
     scenario === 'vijayawada-demo'
       ? 'A major flood emergency has occurred in Vijayawada. 500 people require immediate assistance with 1000 food packets, 2000 drinking water bottles, 100 first-aid kits, and 200 blankets.'
@@ -837,7 +1049,7 @@ app.post('/api/agents/simulate', (req: Request, res: Response) => {
 });
 
 // ---------------- ANALYTICS ----------------
-app.get('/api/analytics', (_req: Request, res: Response) => {
+app.get('/api/analytics', authenticateRequest, (_req: Request, res: Response) => {
   const s = store.getState();
   const byTypeMap = new Map<string, number>();
   for (const e of s.emergencies) {
@@ -862,7 +1074,11 @@ app.get('/api/analytics', (_req: Request, res: Response) => {
 });
 
 // ---------------- NOTIFICATIONS ----------------
-app.patch('/api/notifications/:id/read', (req: Request, res: Response) => {
+app.patch(
+  '/api/notifications/:id/read',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (req: Request, res: Response) => {
   const { id } = req.params;
   const next = store.update((draft) => {
     const n = draft.notifications.find((item) => item.id === id);
@@ -871,26 +1087,34 @@ app.patch('/api/notifications/:id/read', (req: Request, res: Response) => {
   res.json(next);
 });
 
-app.post('/api/notifications/read-all', (_req: Request, res: Response) => {
+app.post(
+  '/api/notifications/read-all',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (_req: Request, res: Response) => {
   const next = store.update((draft) => {
     for (const n of draft.notifications) n.read = true;
   });
   res.json(next);
 });
 
-app.patch('/api/notifications/:id/ack', (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { actorRole } = req.body || {};
-  const next = store.update((draft) => {
-    const n = draft.notifications.find((item) => item.id === id);
-    if (n) {
-      n.read = true;
-      n.acknowledged = true;
-      n.acknowledgedBy = actorRole || 'Operator';
-    }
-  });
-  res.json(next);
-});
+app.patch(
+  '/api/notifications/:id/ack',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    const next = store.update((draft) => {
+      const n = draft.notifications.find((item) => item.id === id);
+      if (n) {
+        n.read = true;
+        n.acknowledged = true;
+        n.acknowledgedBy = `${req.authUser!.email} (${req.authUser!.role})`;
+      }
+    });
+    res.json(next);
+  }
+);
 
 // ---------------- LIVE & HISTORICAL WEATHER (OPEN-METEO) ----------------
 function describeWmoCode(code: number): string {
@@ -903,7 +1127,7 @@ function describeWmoCode(code: number): string {
   return 'Clear / Fair Sky';
 }
 
-app.get('/api/weather/live', async (_req: Request, res: Response) => {
+app.get('/api/weather/live', authenticateRequest, async (_req: Request, res: Response) => {
   const cities = ['Vijayawada', 'Hyderabad', 'Chennai', 'Bengaluru', 'Anantapur'];
   const s = store.getState();
 
@@ -990,7 +1214,11 @@ function distKm(a: Coordinates, b: Coordinates): number {
   return Math.max(8, Math.round(2 * R * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h)) * 1.18));
 }
 
-app.post('/api/routes/plan', (req: Request, res: Response) => {
+app.post(
+  '/api/routes/plan',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (req: Request, res: Response) => {
   const { originCity, destinationCity, vehicleId } = req.body || {};
   const s = store.getState();
   const origin = resolveCityCoordinates(String(originCity || 'Hyderabad'));
@@ -1048,12 +1276,13 @@ app.post('/api/routes/plan', (req: Request, res: Response) => {
   });
 });
 
-app.post('/api/routes/dispatch', (req: Request, res: Response) => {
-  const { originCity, destinationCity, vehicleId, cargoSummary, actorRole } = req.body || {};
-  if (actorRole === 'Viewer') {
-    res.status(403).json({ error: 'Viewers cannot dispatch fleet vehicles.' });
-    return;
-  }
+app.post(
+  '/api/routes/dispatch',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { originCity, destinationCity, vehicleId, cargoSummary } = req.body || {};
+    const actorRole = req.authUser!.role;
   const origin = resolveCityCoordinates(String(originCity || 'Hyderabad'));
   const dest = resolveCityCoordinates(String(destinationCity || 'Vijayawada'));
 
@@ -1169,13 +1398,14 @@ app.post('/api/sos', (req: Request, res: Response) => {
   res.status(201).json({ sos: createdSos, state: next });
 });
 
-app.patch('/api/sos/:id', (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { status, actorRole, promoteToEmergency } = req.body || {};
-  if (actorRole === 'Viewer') {
-    res.status(403).json({ error: 'Viewer role cannot verify or assign SOS reports.' });
-    return;
-  }
+app.patch(
+  '/api/sos/:id',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    const { status, promoteToEmergency } = req.body || {};
+    const actorRole = req.authUser!.role;
 
   let found = false;
   const next = store.update((draft) => {
@@ -1246,21 +1476,26 @@ app.patch('/api/sos/:id', (req: Request, res: Response) => {
 });
 
 // ---------------- AUDIT LOGGING ----------------
-app.post('/api/audit', (req: Request, res: Response) => {
-  const { actorRole, action, target, details } = req.body || {};
-  const next = store.update((draft) => {
-    draft.auditLogs.unshift({
-      id: `AUD-${Date.now()}`,
-      timestamp: new Date().toISOString(),
-      actorRole: actorRole || 'Administrator',
-      action: String(action || 'ACTION'),
-      target: String(target || 'SYSTEM'),
-      details: String(details || ''),
+app.post(
+  '/api/audit',
+  authenticateRequest,
+  requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { action, target, details } = req.body || {};
+    const next = store.update((draft) => {
+      draft.auditLogs.unshift({
+        id: `AUD-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole: req.authUser!.role,
+        action: String(action || 'ACTION'),
+        target: String(target || 'SYSTEM'),
+        details: `${req.authUser!.email}: ${String(details || '')}`,
+      });
+      draft.auditLogs = draft.auditLogs.slice(0, 80);
     });
-    draft.auditLogs = draft.auditLogs.slice(0, 80);
-  });
-  res.json(next);
-});
+    res.json(next);
+  }
+);
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

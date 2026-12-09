@@ -115,11 +115,10 @@ export const NotificationsPage: React.FC = () => {
           <button
             key={c}
             onClick={() => setCatFilter(c)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${
-              catFilter === c
+            className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition ${catFilter === c
                 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40'
                 : 'bg-slate-900/70 text-slate-400 border-slate-800 hover:text-white'
-            }`}
+              }`}
           >
             {c}
           </button>
@@ -131,9 +130,8 @@ export const NotificationsPage: React.FC = () => {
           {filtered.map((n) => (
             <div
               key={n.id}
-              className={`glass-panel rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                n.read ? 'opacity-75' : 'border-cyan-400/35'
-              }`}
+              className={`glass-panel rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${n.read ? 'opacity-75' : 'border-cyan-400/35'
+                }`}
             >
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">

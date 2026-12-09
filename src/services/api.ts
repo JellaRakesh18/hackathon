@@ -1,5 +1,6 @@
 import {
   AppStateSnapshot,
+  AuthUserProfile,
   Coordinates,
   DeliveryStatus,
   EmergencyStatus,
@@ -15,10 +16,24 @@ import {
   VehicleStatus,
 } from '../../shared/types';
 
+let tokenProvider: () => string | null = () => null;
+
+export function setAuthTokenProvider(fn: () => string | null) {
+  tokenProvider = fn;
+}
+
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
+  const token = tokenProvider();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string>) || {}),
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options?.headers || {}) },
     ...options,
+    headers,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -28,6 +43,21 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getAuthConfig: () =>
+    request<{ configured: boolean; supabaseUrl: string | null; publishableKey: string | null }>(
+      '/api/auth/config'
+    ),
+  getMe: () => request<{ user: AuthUserProfile }>('/api/auth/me'),
+  getSupabaseStatus: () =>
+    request<{ configured: boolean; projectRef: string | null; writeEnabled: boolean }>(
+      '/api/supabase/status'
+    ),
+  getUsers: () => request<{ users: AuthUserProfile[] }>('/api/users'),
+  updateUserRole: (id: string, role: UserRole) =>
+    request<{ user: AuthUserProfile }>(`/api/users/${id}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    }),
   getState: () => request<AppStateSnapshot>('/api/state'),
   resetState: () => request<AppStateSnapshot>('/api/reset', { method: 'POST' }),
 

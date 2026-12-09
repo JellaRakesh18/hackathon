@@ -3,6 +3,7 @@ import { Loader2, RefreshCw } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Layout } from './components/Layout';
 import { ToastContainer } from './components/ToastContainer';
+import { LoginPage } from './pages/LoginPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { MapPage } from './pages/MapPage';
 import { AgentsPage } from './pages/AgentsPage';
@@ -18,15 +19,34 @@ import { SimulationPage } from './pages/SimulationPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { NotificationsPage } from './pages/NotificationsPage';
 import { DigitalTwinPage } from './pages/DigitalTwinPage';
+import { UsersAdminPage } from './pages/UsersAdminPage';
 
 const AppContent: React.FC = () => {
-  const { activePage, loading, error, state, refreshState } = useApp();
+  const { activePage, authLoading, loading, error, sessionUser, state, refreshState } = useApp();
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[#060b16] flex flex-col items-center justify-center gap-3 text-slate-200">
+        <Loader2 className="w-8 h-8 text-cyan-400 animate-spin" />
+        <p className="text-sm font-medium tracking-wide">Verifying RescueNet AI Session...</p>
+      </div>
+    );
+  }
+
+  if (!sessionUser) {
+    return (
+      <>
+        <LoginPage />
+        <ToastContainer />
+      </>
+    );
+  }
 
   if (loading && !state) {
     return (
       <div className="min-h-screen bg-[#060b16] flex flex-col items-center justify-center gap-3 text-slate-200">
         <Loader2 className="w-8 h-8 text-cyan-400 animate-spin" />
-        <p className="text-sm font-medium tracking-wide">Initializing RescueNet AI Command Swarm...</p>
+        <p className="text-sm font-medium tracking-wide">Loading RescueNet AI Command Swarm...</p>
       </div>
     );
   }
@@ -80,6 +100,8 @@ const AppContent: React.FC = () => {
         return <NotificationsPage />;
       case 'twin':
         return <DigitalTwinPage />;
+      case 'users':
+        return <UsersAdminPage />;
       default:
         return <DashboardPage />;
     }

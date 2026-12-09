@@ -35,6 +35,7 @@ export const TRANSLATIONS: Record<
       analytics: 'Analytics & Reports',
       notifications: 'Alert Center',
       twin: '3D Digital Twin',
+      users: 'Users & Roles',
     },
     alerts: {
       evacuationTemplate:
@@ -65,6 +66,7 @@ export const TRANSLATIONS: Record<
       analytics: 'విశ్లేషణ & నివేదికలు',
       notifications: 'అలర్ట్ సెంటర్',
       twin: '3D డిజిటల్ ట్విన్',
+      users: 'వినియోగదారులు & పాత్రలు',
     },
     alerts: {
       evacuationTemplate:
@@ -95,6 +97,7 @@ export const TRANSLATIONS: Record<
       analytics: 'विश्लेषण और रिपोर्ट',
       notifications: 'अलर्ट केंद्र',
       twin: '3D डिजिटल ट्विन',
+      users: 'उपयोगकर्ता और भूमिकाएं',
     },
     alerts: {
       evacuationTemplate:
