@@ -34,16 +34,18 @@ export const supabaseWriter: SupabaseClient | null =
 
 export function getSupabaseStatus() {
   const projectRef = supabaseUrl.match(/^https:\/\/([^.]+)\.supabase\.co/)?.[1] || null;
+  const rlsWriteReady = Boolean(supabaseReader);
   return {
     configured: Boolean(supabaseUrl && readKey),
     projectRef,
     url: supabaseUrl || null,
     readEnabled: Boolean(supabaseReader),
-    writeEnabled: Boolean(supabaseWriter),
+    writeEnabled: Boolean(supabaseWriter) || rlsWriteReady,
+    serviceRoleConfigured: Boolean(supabaseWriter),
     mode: supabaseWriter
-      ? 'Supabase Postgres (Read/Write Sync)'
-      : supabaseReader
-      ? 'Supabase Postgres (Live Read + Local Write Cache; add SUPABASE_SERVICE_ROLE_KEY for cloud writes)'
+      ? 'Supabase Postgres (Service-Role Read/Write Sync)'
+      : rlsWriteReady
+      ? 'Supabase Postgres (Live Read + Authenticated RLS Write Sync)'
       : 'Local JSON Store Only',
   };
 }
@@ -262,12 +264,24 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
   }
 }
 
-export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<void> {
-  if (!supabaseWriter) return;
+export async function syncSnapshotToSupabase(
+  state: AppStateSnapshot,
+  accessToken?: string
+): Promise<void> {
+  const writer =
+    supabaseWriter ||
+    (accessToken && supabaseUrl && publishableKey
+      ? createClient(supabaseUrl, publishableKey, {
+          auth: { persistSession: false },
+          global: { headers: { Authorization: `Bearer ${accessToken}` } },
+        })
+      : null);
+
+  if (!writer) return;
 
   try {
-    await Promise.all([
-      supabaseWriter.from('suppliers').upsert(
+    await Promise.allSettled([
+      writer.from('suppliers').upsert(
         state.suppliers.map((s) => ({
           id: s.id,
           name: s.name,
@@ -281,7 +295,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: s.isSimulated,
         }))
       ),
-      supabaseWriter.from('inventory_items').upsert(
+      writer.from('inventory_items').upsert(
         state.inventory.map((i) => ({
           id: i.id,
           name: i.name,
@@ -298,7 +312,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: i.isSimulated,
         }))
       ),
-      supabaseWriter.from('emergencies').upsert(
+      writer.from('emergencies').upsert(
         state.emergencies.map((e) => ({
           id: e.id,
           title: e.title,
@@ -315,7 +329,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: e.isSimulated,
         }))
       ),
-      supabaseWriter.from('vehicles').upsert(
+      writer.from('vehicles').upsert(
         state.vehicles.map((v) => ({
           id: v.id,
           code: v.code,
@@ -333,7 +347,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: v.isSimulated,
         }))
       ),
-      supabaseWriter.from('relief_requests').upsert(
+      writer.from('relief_requests').upsert(
         state.reliefRequests.map((r) => ({
           id: r.id,
           camp_name: r.campName,
@@ -350,7 +364,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: r.isSimulated,
         }))
       ),
-      supabaseWriter.from('deliveries').upsert(
+      writer.from('deliveries').upsert(
         state.deliveries.map((d) => ({
           id: d.id,
           emergency_id: d.emergencyId ?? null,
@@ -374,7 +388,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: d.isSimulated,
         }))
       ),
-      supabaseWriter.from('agent_states').upsert(
+      writer.from('agent_states').upsert(
         state.agents.map((a) => ({
           id: a.id,
           name: a.name,
@@ -388,7 +402,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           metrics_value: a.metricsValue,
         }))
       ),
-      supabaseWriter.from('agent_timeline').upsert(
+      writer.from('agent_timeline').upsert(
         state.agentTimeline.slice(0, 30).map((t) => ({
           id: t.id,
           timestamp: t.timestamp,
@@ -400,7 +414,7 @@ export async function syncSnapshotToSupabase(state: AppStateSnapshot): Promise<v
           is_simulated: t.isSimulated,
         }))
       ),
-      supabaseWriter.from('notifications').upsert(
+      writer.from('notifications').upsert(
         state.notifications.slice(0, 30).map((n) => ({
           id: n.id,
           category: n.category,

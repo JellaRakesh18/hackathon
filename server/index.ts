@@ -185,17 +185,28 @@ app.post('/api/auth/profile', authenticateRequest, async (req: AuthenticatedRequ
   }
 
   const user = req.authUser!;
+  const profileClient = supabaseWriter || createScopedClient(user.accessToken);
   if (supabaseWriter) {
     await supabaseWriter.from('user_profiles').upsert(
       {
         id: user.id,
         email: user.email || user.phone || '',
+        phone: user.phone || '',
         full_name: cleaned,
         role: user.role,
         updated_at: new Date().toISOString(),
       },
       { onConflict: 'id' }
     );
+  } else if (profileClient) {
+    await profileClient
+      .from('user_profiles')
+      .update({
+        full_name: cleaned,
+        phone: user.phone || '',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', user.id);
   }
 
   store.update((draft) => {
@@ -235,7 +246,7 @@ app.get(
     }
     const { data, error } = await client
       .from('user_profiles')
-      .select('id, email, full_name, role, created_at')
+      .select('id, email, phone, full_name, role, created_at')
       .order('created_at', { ascending: true });
 
     if (error) {
@@ -247,6 +258,7 @@ app.get(
       users: (data || []).map((u) => ({
         id: u.id,
         email: u.email,
+        phone: u.phone || undefined,
         fullName: u.full_name,
         role: u.role,
         createdAt: u.created_at,

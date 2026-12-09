@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppStateSnapshot } from '../shared/types.js';
 import { createInitialState } from './seedData.js';
+import { getCurrentAuthToken } from './authContext.js';
 import {
   getSupabaseStatus,
   loadSnapshotFromSupabase,
@@ -98,14 +99,14 @@ class PersistentStore {
   public update(mutator: (draft: AppStateSnapshot) => void): AppStateSnapshot {
     mutator(this.state);
     this.saveLocal(this.state);
-    void syncSnapshotToSupabase(this.state);
+    void syncSnapshotToSupabase(this.state, getCurrentAuthToken());
     return this.state;
   }
 
   public resetToSeed(): AppStateSnapshot {
     this.state = createInitialState();
     this.saveLocal(this.state);
-    void syncSnapshotToSupabase(this.state);
+    void syncSnapshotToSupabase(this.state, getCurrentAuthToken());
     return this.state;
   }
 }

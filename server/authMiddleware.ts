@@ -2,6 +2,7 @@ import { createClient, SupabaseClient } from '@supabase/supabase-js';
 import { NextFunction, Request, Response } from 'express';
 import { AuthUserProfile, UserRole } from '../shared/types.js';
 import { supabaseReader, supabaseWriter } from './supabaseClient.js';
+import { authTokenStorage } from './authContext.js';
 import { store } from './store.js';
 
 const supabaseUrl = process.env.SUPABASE_URL?.trim() || '';
@@ -159,7 +160,7 @@ export async function authenticateRequest(
     if (scopedClient) {
       const { data: profile } = await scopedClient
         .from('user_profiles')
-        .select('id, email, full_name, role')
+        .select('id, email, phone, full_name, role')
         .eq('id', user.id)
         .maybeSingle();
 
@@ -184,7 +185,9 @@ export async function authenticateRequest(
       needsProfile,
       accessToken: token,
     };
-    next();
+    authTokenStorage.run(token, () => {
+      next();
+    });
   } catch {
     res.status(401).json({ error: 'Unable to validate authentication token.' });
   }
