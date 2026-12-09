@@ -38,6 +38,14 @@ const PORT = Number(process.env.PORT) || 3001;
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
+app.use(async (_req: Request, _res: Response, next) => {
+  try {
+    await store.ensureHydrated();
+  } catch {
+    // Non-fatal: continue with seeded/local state
+  }
+  next();
+});
 
 function createNotification(
   category: AlertNotification['category'],
@@ -1633,7 +1641,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const distDir = path.resolve(__dirname, '..', 'dist');
 
-if (fs.existsSync(path.join(distDir, 'index.html'))) {
+if (!process.env.VERCEL && fs.existsSync(path.join(distDir, 'index.html'))) {
   app.use(express.static(distDir));
   app.get('*', (req: Request, res: Response) => {
     if (req.path.startsWith('/api')) {
@@ -1644,6 +1652,10 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
   });
 }
 
-app.listen(PORT, () => {
-  console.log(`[RescueNet AI] Command API running on http://localhost:${PORT}`);
-});
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`[RescueNet AI] Command API running on http://localhost:${PORT}`);
+  });
+}
+
+export default app;

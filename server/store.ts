@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppStateSnapshot } from '../shared/types.js';
@@ -11,16 +12,23 @@ import {
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'rescuenet-data')
+  : path.join(__dirname, 'data');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
 class PersistentStore {
   private state: AppStateSnapshot;
   private supabaseHydrated = false;
+  private hydrationPromise: Promise<void>;
 
   constructor() {
     this.state = this.load();
-    void this.hydrateFromSupabase();
+    this.hydrationPromise = this.hydrateFromSupabase();
+  }
+
+  public async ensureHydrated(): Promise<void> {
+    await this.hydrationPromise;
   }
 
   private async hydrateFromSupabase(): Promise<void> {
