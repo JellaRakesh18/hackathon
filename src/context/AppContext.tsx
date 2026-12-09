@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { AppStateSnapshot, AuthUserProfile, LanguageCode, UserRole } from '../../shared/types';
-import { api, setAuthTokenProvider } from '../services/api';
+import { api, setAuthTokenProvider, setUnauthorizedHandler } from '../services/api';
 import { getSupabaseBrowserClient } from '../services/supabaseBrowser';
 
 export type NavPage =
@@ -106,10 +106,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const accessTokenRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    setAuthTokenProvider(() => accessTokenRef.current);
-  }, []);
-
   const role: UserRole = sessionUser?.role || 'Viewer';
 
   const setActivePage = useCallback((page: NavPage) => {
@@ -142,6 +138,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     },
     [dismissToast]
   );
+
+  useEffect(() => {
+    setAuthTokenProvider(() => accessTokenRef.current);
+    setUnauthorizedHandler(() => {
+      accessTokenRef.current = null;
+      setSessionUser(null);
+      setState(null);
+      pushToast({
+        title: 'Session Expired',
+        message: 'Please verify your mobile number again to continue.',
+        tone: 'warning',
+      });
+    });
+  }, [pushToast]);
 
   const refreshState = useCallback(async () => {
     if (!accessTokenRef.current) return;
@@ -246,6 +256,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (authErr) {
+      await api.releaseOtpCooldown(preflight.formattedPhone).catch(() => {});
       if (
         authErr.message.toLowerCase().includes('unsupported phone provider') ||
         authErr.code === 'phone_provider_disabled'

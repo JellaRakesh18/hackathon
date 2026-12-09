@@ -17,9 +17,14 @@ import {
 } from '../../shared/types';
 
 let tokenProvider: () => string | null = () => null;
+let unauthorizedHandler: (() => void) | null = null;
 
 export function setAuthTokenProvider(fn: () => string | null) {
   tokenProvider = fn;
+}
+
+export function setUnauthorizedHandler(fn: () => void) {
+  unauthorizedHandler = fn;
 }
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -36,6 +41,9 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
     headers,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && token && unauthorizedHandler) {
+    unauthorizedHandler();
+  }
   if (!res.ok) {
     throw new Error(data.error || `Request failed (${res.status})`);
   }
@@ -47,8 +55,21 @@ export const api = {
     request<{ configured: boolean; supabaseUrl: string | null; publishableKey: string | null }>(
       '/api/auth/config'
     ),
+  getPhoneAuthStatus: () =>
+    request<{
+      configured: boolean;
+      phoneEnabled: boolean;
+      smsProvider: string | null;
+      phoneAutoconfirm?: boolean;
+      checkedAt: string;
+    }>('/api/auth/phone-status'),
   otpPreflight: (phone: string) =>
     request<{ ok: boolean; formattedPhone: string }>('/api/auth/otp-preflight', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    }),
+  releaseOtpCooldown: (phone: string) =>
+    request<{ ok: boolean }>('/api/auth/otp-release', {
       method: 'POST',
       body: JSON.stringify({ phone }),
     }),

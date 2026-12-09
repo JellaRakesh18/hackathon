@@ -26,6 +26,7 @@ import {
   checkOtpRateLimit,
   createScopedClient,
   getPublicAuthConfig,
+  releaseOtpCooldown,
   requireRoles,
   validatePhoneNumber,
 } from './authMiddleware.js';
@@ -81,6 +82,58 @@ app.get('/api/supabase/status', authenticateRequest, (_req: Request, res: Respon
 // ---------------- SUPABASE AUTH & USER ROLE MANAGEMENT ----------------
 app.get('/api/auth/config', (_req: Request, res: Response) => {
   res.json(getPublicAuthConfig());
+});
+
+app.get('/api/auth/phone-status', async (_req: Request, res: Response) => {
+  const cfg = getPublicAuthConfig();
+  if (!cfg.configured || !cfg.supabaseUrl || !cfg.publishableKey) {
+    res.json({
+      configured: false,
+      phoneEnabled: false,
+      smsProvider: null,
+      checkedAt: new Date().toISOString(),
+    });
+    return;
+  }
+
+  try {
+    const resp = await fetch(`${cfg.supabaseUrl}/auth/v1/settings`, {
+      headers: { apikey: cfg.publishableKey },
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        external?: { phone?: boolean };
+        sms_provider?: string;
+        phone_autoconfirm?: boolean;
+      };
+      res.json({
+        configured: true,
+        phoneEnabled: Boolean(data.external?.phone),
+        smsProvider: data.sms_provider || null,
+        phoneAutoconfirm: Boolean(data.phone_autoconfirm),
+        checkedAt: new Date().toISOString(),
+      });
+      return;
+    }
+  } catch {
+    // Fallback below
+  }
+
+  res.json({
+    configured: true,
+    phoneEnabled: false,
+    smsProvider: null,
+    checkedAt: new Date().toISOString(),
+  });
+});
+
+app.post('/api/auth/otp-release', (req: Request, res: Response) => {
+  const { phone } = req.body || {};
+  const validation = validatePhoneNumber(String(phone || ''));
+  if (validation.valid) {
+    releaseOtpCooldown(validation.formatted);
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/auth/otp-preflight', (req: Request, res: Response) => {

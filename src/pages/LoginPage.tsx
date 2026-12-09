@@ -36,6 +36,31 @@ export const LoginPage: React.FC = () => {
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [phoneAuthStatus, setPhoneAuthStatus] = useState<{
+    phoneEnabled: boolean;
+    smsProvider: string | null;
+    checking: boolean;
+  }>({ phoneEnabled: true, smsProvider: null, checking: true });
+
+  const checkPhoneProviderStatus = () => {
+    setPhoneAuthStatus((prev) => ({ ...prev, checking: true }));
+    api
+      .getPhoneAuthStatus()
+      .then((res) => {
+        setPhoneAuthStatus({
+          phoneEnabled: res.phoneEnabled,
+          smsProvider: res.smsProvider,
+          checking: false,
+        });
+      })
+      .catch(() => {
+        setPhoneAuthStatus((prev) => ({ ...prev, checking: false }));
+      });
+  };
+
+  useEffect(() => {
+    checkPhoneProviderStatus();
+  }, []);
 
   // Public Citizen SOS Modal Toggle
   const [showPublicSos, setShowPublicSos] = useState(false);
@@ -88,6 +113,11 @@ export const LoginPage: React.FC = () => {
       await sendPhoneOtp(check.e164);
       setFormattedPhone(check.e164);
       setOtpDigits(['', '', '', '', '', '']);
+      try {
+        sessionStorage.setItem(`rescuenet_otp_until_${check.e164}`, String(Date.now() + 60000));
+      } catch {
+        // Ignore storage restrictions
+      }
       setResendSeconds(60);
       setStep('otp');
       setTimeout(() => otpRefs.current[0]?.focus(), 100);
@@ -347,6 +377,36 @@ export const LoginPage: React.FC = () => {
                   Enter your mobile number to receive a 6-digit SMS verification code.
                 </p>
               </div>
+
+              {!phoneAuthStatus.checking && !phoneAuthStatus.phoneEnabled && (
+                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-xs text-amber-100 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      Supabase Phone Auth Disabled
+                    </span>
+                    <button
+                      type="button"
+                      onClick={checkPhoneProviderStatus}
+                      className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:underline"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Re-check
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    Live project status: <b>Phone Provider = Off</b> (SMS adapter: <code>{phoneAuthStatus.smsProvider || 'none'}</code>). Enable <b>Phone</b> and enter Twilio credentials in{' '}
+                    <a
+                      href="https://supabase.com/dashboard/project/dfwulrjuaovprwseyfzw/auth/providers"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-cyan-300 underline"
+                    >
+                      Supabase Auth Providers
+                    </a>{' '}
+                    to send real SMS OTPs.
+                  </p>
+                </div>
+              )}
 
               {formError && (
                 <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">

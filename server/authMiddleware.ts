@@ -43,9 +43,16 @@ interface RateBucket {
 const phoneRateBuckets = new Map<string, RateBucket>();
 const ipRateBuckets = new Map<string, RateBucket>();
 const OTP_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
-const OTP_COOLDOWN_MS = 60 * 1000; // 60 seconds
+const OTP_COOLDOWN_MS = 58 * 1000; // 58s tolerance for 60s client countdown
 const MAX_OTP_PER_PHONE = 5;
 const MAX_OTP_PER_IP = 12;
+
+export function releaseOtpCooldown(phone: string): void {
+  const bucket = phoneRateBuckets.get(phone);
+  if (bucket) {
+    bucket.lastSentAt = 0;
+  }
+}
 
 export function validatePhoneNumber(rawPhone: string): { valid: boolean; formatted: string; error?: string } {
   const cleaned = String(rawPhone || '').replace(/[\s()-]/g, '');
