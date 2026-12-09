@@ -1,27 +1,41 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   Compass,
-  Lock,
-  Mail,
+  Loader2,
+  Phone,
   RadioTower,
+  RefreshCw,
   ShieldCheck,
-  User,
-  UserPlus,
+  Smartphone,
 } from 'lucide-react';
 import { EmergencyType } from '../../shared/types';
 import { useApp } from '../context/AppContext';
 import { api } from '../services/api';
 
+const COUNTRY_CODES = [
+  { code: '+91', label: 'India (+91)' },
+  { code: '+1', label: 'USA / Canada (+1)' },
+  { code: '+44', label: 'United Kingdom (+44)' },
+  { code: '+65', label: 'Singapore (+65)' },
+  { code: '+971', label: 'UAE (+971)' },
+];
+
 export const LoginPage: React.FC = () => {
-  const { signIn, signUp, pushToast } = useApp();
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [fullName, setFullName] = useState('');
+  const { sendPhoneOtp, verifyPhoneOtp, pushToast } = useApp();
+
+  const [step, setStep] = useState<'phone' | 'otp'>('phone');
+  const [countryCode, setCountryCode] = useState('+91');
+  const [mobileNumber, setMobileNumber] = useState('');
+  const [formattedPhone, setFormattedPhone] = useState('');
+
+  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
+  const otpRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const [resendSeconds, setResendSeconds] = useState(0);
+
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [infoNotice, setInfoNotice] = useState<string | null>(null);
 
   // Public Citizen SOS Modal Toggle
   const [showPublicSos, setShowPublicSos] = useState(false);
@@ -32,32 +46,117 @@ export const LoginPage: React.FC = () => {
   const [sosContact, setSosContact] = useState('');
   const [sosSentId, setSosSentId] = useState<string | null>(null);
 
-  const handleAuthSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    setInfoNotice(null);
-    setSubmitting(true);
+  // 60-second resend countdown timer
+  useEffect(() => {
+    if (resendSeconds <= 0) return;
+    const timer = setInterval(() => {
+      setResendSeconds((s) => (s > 0 ? s - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendSeconds]);
 
-    try {
-      if (mode === 'login') {
-        await signIn(email, password);
-      } else {
-        if (password.length < 6) {
-          throw new Error('Password must be at least 6 characters.');
-        }
-        const res = await signUp(email, password, fullName);
-        if (res.needsEmailConfirmation) {
-          setInfoNotice(
-            'Account created! Please check your email inbox to confirm your account before signing in (or disable "Confirm email" in Supabase Auth settings).'
-          );
-          setMode('login');
-        }
+  const validateLocalPhone = (): { valid: boolean; e164: string; err?: string } => {
+    const digits = mobileNumber.replace(/\D/g, '');
+    if (countryCode === '+91') {
+      if (!/^[6-9]\d{9}$/.test(digits)) {
+        return {
+          valid: false,
+          e164: '',
+          err: 'Please enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.',
+        };
       }
+      return { valid: true, e164: `+91${digits}` };
+    }
+    if (digits.length < 7 || digits.length > 14) {
+      return { valid: false, e164: '', err: 'Please enter a valid mobile number (7-14 digits).' };
+    }
+    return { valid: true, e164: `${countryCode}${digits}` };
+  };
+
+  const handleSendOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setFormError(null);
+
+    const check = validateLocalPhone();
+    if (!check.valid) {
+      setFormError(check.err || 'Invalid mobile number.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await sendPhoneOtp(check.e164);
+      setFormattedPhone(check.e164);
+      setOtpDigits(['', '', '', '', '', '']);
+      setResendSeconds(60);
+      setStep('otp');
+      setTimeout(() => otpRefs.current[0]?.focus(), 100);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Authentication failed.');
+      setFormError(err instanceof Error ? err.message : 'Failed to send SMS OTP.');
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleVerifyOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setFormError(null);
+
+    const enteredOTP = otpDigits.join('');
+    if (!/^\d{6}$/.test(enteredOTP)) {
+      setFormError('Please enter all 6 digits of your SMS OTP.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await verifyPhoneOtp(formattedPhone, enteredOTP);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Invalid or expired OTP.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOtpChange = (index: number, val: string) => {
+    const clean = val.replace(/\D/g, '');
+    if (!clean) {
+      const next = [...otpDigits];
+      next[index] = '';
+      setOtpDigits(next);
+      return;
+    }
+
+    // Handle multi-digit paste
+    if (clean.length > 1) {
+      const next = [...otpDigits];
+      for (let i = 0; i < 6 - index && i < clean.length; i++) {
+        next[index + i] = clean[i];
+      }
+      setOtpDigits(next);
+      const focusIdx = Math.min(5, index + clean.length);
+      otpRefs.current[focusIdx]?.focus();
+      return;
+    }
+
+    const next = [...otpDigits];
+    next[index] = clean[0];
+    setOtpDigits(next);
+    if (index < 5) {
+      otpRefs.current[index + 1]?.focus();
+    }
+  };
+
+  const handleOtpKeyDown = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !otpDigits[index] && index > 0) {
+      otpRefs.current[index - 1]?.focus();
+    }
+  };
+
+  const handleChangeNumber = () => {
+    setStep('phone');
+    setFormError(null);
+    setOtpDigits(['', '', '', '', '', '']);
   };
 
   const handlePublicSosSubmit = async (e: React.FormEvent) => {
@@ -104,10 +203,10 @@ export const LoginPage: React.FC = () => {
 
             <div className="space-y-2">
               <h2 className="text-2xl font-bold text-white leading-snug">
-                Authenticated Command &amp; Disaster Logistics Swarm
+                Mobile OTP Access &amp; Disaster Logistics Swarm
               </h2>
               <p className="text-xs text-slate-300 leading-relaxed">
-                Sign in with your Supabase Auth credentials to access satellite GIS operations, AI Mission Planner, fleet telemetry, and supply coordination.
+                Verify your mobile number via Supabase SMS OTP to access satellite GIS operations, AI Mission Planner, fleet telemetry, and supply coordination.
               </p>
             </div>
 
@@ -117,16 +216,16 @@ export const LoginPage: React.FC = () => {
                 <div>
                   <b className="text-white">Server-Enforced Role-Based Access</b>
                   <p className="text-slate-400 mt-0.5">
-                    Every API request is verified via Supabase JWT and Postgres Row-Level Security (`Administrator`, `Emergency Operator`, `Logistics Manager`, `Viewer`).
+                    Every API request is verified via Supabase JWT and Postgres Row-Level Security (Administrator, Emergency Operator, Logistics Manager, Viewer).
                   </p>
                 </div>
               </div>
               <div className="p-3 rounded-xl bg-slate-900/75 border border-slate-800 flex items-start gap-2.5">
-                <UserPlus className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+                <Smartphone className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                 <div>
-                  <b className="text-white">First-User Admin Bootstrap</b>
+                  <b className="text-white">6-Digit SMS Verification</b>
                   <p className="text-slate-400 mt-0.5">
-                    The first registered operator automatically receives <b>Administrator</b> access; subsequent accounts default to <b>Viewer</b> until promoted.
+                    New phone registrations start securely with read-only <b>Viewer</b> access until an Administrator assigns operational permissions.
                   </p>
                 </div>
               </div>
@@ -140,7 +239,7 @@ export const LoginPage: React.FC = () => {
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold bg-red-500/15 hover:bg-red-500/25 text-red-200 border border-red-500/35 transition"
             >
               <RadioTower className="w-4 h-4 text-red-400" />
-              {showPublicSos ? 'Hide Public Citizen SOS Form' : 'Submit Public Citizen SOS (No Login Required)'}
+              {showPublicSos ? 'Back to Mobile OTP Login' : 'Submit Public Citizen SOS (No Login Required)'}
             </button>
           </div>
         </div>
@@ -237,36 +336,99 @@ export const LoginPage: React.FC = () => {
                 </button>
               </form>
             </div>
+          ) : step === 'phone' ? (
+            <div className="space-y-5">
+              <div>
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
+                  Step 1 of 2 • Phone Authentication
+                </span>
+                <h3 className="text-xl font-bold text-white mt-1">Sign In with Mobile Number</h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Enter your mobile number to receive a 6-digit SMS verification code.
+                </p>
+              </div>
+
+              {formError && (
+                <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-200 flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{formError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleSendOtp} className="space-y-4 text-xs">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1.5">Country Code &amp; Mobile Number *</label>
+                  <div className="flex gap-2">
+                    <select
+                      value={countryCode}
+                      onChange={(e) => setCountryCode(e.target.value)}
+                      className="rounded-xl bg-slate-950 border border-slate-700 px-3 py-2.5 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                      aria-label="Country Code"
+                    >
+                      {COUNTRY_CODES.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div className="relative flex-1">
+                      <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+                      <input
+                        type="tel"
+                        inputMode="numeric"
+                        required
+                        maxLength={countryCode === '+91' ? 10 : 14}
+                        value={mobileNumber}
+                        onChange={(e) => setMobileNumber(e.target.value.replace(/\D/g, ''))}
+                        placeholder={countryCode === '+91' ? '9876543210' : 'Mobile digits'}
+                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white tracking-wider focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                  {countryCode === '+91' && (
+                    <p className="text-[11px] text-slate-500 mt-1.5">
+                      Format: 10-digit Indian mobile number (starts with 6–9).
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-3 rounded-xl text-sm font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg shadow-cyan-500/25 hover:brightness-110 transition disabled:opacity-60 flex items-center justify-center gap-2"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Sending SMS OTP...
+                    </>
+                  ) : (
+                    'Continue'
+                  )}
+                </button>
+              </form>
+            </div>
           ) : (
             <div className="space-y-5">
-              <div className="flex rounded-xl bg-slate-950/80 p-1 border border-slate-800">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-cyan-400">
+                    Step 2 of 2 • OTP Verification
+                  </span>
+                  <h3 className="text-xl font-bold text-white mt-1">Enter 6-Digit OTP</h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Sent to <b className="text-cyan-300 font-mono-code">{formattedPhone}</b>
+                  </p>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setFormError(null);
-                  }}
-                  className={`flex-1 py-2 rounded-lg text-xs font-semibold transition ${
-                    mode === 'login'
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
+                  onClick={handleChangeNumber}
+                  className="inline-flex items-center gap-1 text-xs text-cyan-300 hover:text-cyan-200 hover:underline shrink-0 mt-1"
                 >
-                  Operator Sign In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signup');
-                    setFormError(null);
-                  }}
-                  className={`flex-1 py-2 rounded-lg text-xs font-semibold transition ${
-                    mode === 'signup'
-                      ? 'bg-cyan-500 text-slate-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  Create Account
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Change Mobile Number
                 </button>
               </div>
 
@@ -277,72 +439,59 @@ export const LoginPage: React.FC = () => {
                 </div>
               )}
 
-              {infoNotice && (
-                <div className="p-3 rounded-xl bg-cyan-500/15 border border-cyan-500/35 text-xs text-cyan-100">
-                  {infoNotice}
-                </div>
-              )}
-
-              <form onSubmit={handleAuthSubmit} className="space-y-4 text-xs">
-                {mode === 'signup' && (
-                  <div>
-                    <label className="block text-slate-300 font-medium mb-1">Full Name *</label>
-                    <div className="relative">
-                      <User className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                      <input
-                        type="text"
-                        required
-                        value={fullName}
-                        onChange={(e) => setFullName(e.target.value)}
-                        placeholder="e.g., Rakesh Jella"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:border-cyan-400 focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Email Address *</label>
-                  <div className="relative">
-                    <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <form onSubmit={handleVerifyOtp} className="space-y-5">
+                <div className="grid grid-cols-6 gap-2 sm:gap-3">
+                  {otpDigits.map((digit, idx) => (
                     <input
-                      type="email"
-                      required
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="operator@organization.in"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:border-cyan-400 focus:outline-none"
+                      key={idx}
+                      ref={(el) => {
+                        otpRefs.current[idx] = el;
+                      }}
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={digit}
+                      onChange={(e) => handleOtpChange(idx, e.target.value)}
+                      onKeyDown={(e) => handleOtpKeyDown(idx, e)}
+                      aria-label={`OTP digit ${idx + 1}`}
+                      className="h-12 sm:h-14 text-center text-lg font-bold font-mono-code rounded-xl bg-slate-950 border border-slate-700 focus:border-cyan-400 focus:ring-1 focus:ring-cyan-400 focus:outline-none text-white"
                     />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-slate-300 font-medium mb-1">Password *</label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-                    <input
-                      type="password"
-                      required
-                      minLength={6}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white focus:border-cyan-400 focus:outline-none"
-                    />
-                  </div>
+                  ))}
                 </div>
 
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="w-full py-3 rounded-xl text-sm font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg shadow-cyan-500/20 hover:brightness-110 transition disabled:opacity-60"
+                  className="w-full py-3 rounded-xl text-sm font-semibold bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-lg shadow-cyan-500/25 hover:brightness-110 transition disabled:opacity-60 flex items-center justify-center gap-2"
                 >
-                  {submitting
-                    ? 'Authenticating with Supabase...'
-                    : mode === 'login'
-                    ? 'Sign In to Command Centre'
-                    : 'Register Supabase Account'}
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Verifying OTP...
+                    </>
+                  ) : (
+                    'Verify OTP'
+                  )}
                 </button>
+
+                <div className="flex items-center justify-between text-xs pt-1">
+                  <span className="text-slate-400">
+                    {resendSeconds > 0 ? (
+                      <>Resend OTP in <b className="text-cyan-300 font-mono-code">{resendSeconds}s</b></>
+                    ) : (
+                      'Did not receive the SMS?'
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={resendSeconds > 0 || submitting}
+                    onClick={() => handleSendOtp()}
+                    className="inline-flex items-center gap-1.5 font-semibold text-cyan-300 hover:text-cyan-200 disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Resend OTP
+                  </button>
+                </div>
               </form>
             </div>
           )}

@@ -279,7 +279,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-900 border border-purple-500/30 text-xs">
               <Shield className="w-3.5 h-3.5 text-purple-400" />
               <span className="text-slate-200 font-medium hidden sm:inline">
-                {sessionUser?.fullName || sessionUser?.email}
+                {sessionUser?.fullName || sessionUser?.phone || sessionUser?.email}
               </span>
               <span className="px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-200 text-[10px] font-semibold">
                 {role}

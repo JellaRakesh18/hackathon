@@ -34,6 +34,90 @@ export function getPublicAuthConfig() {
   };
 }
 
+// ---------------- OTP RATE LIMITER & ABUSE PROTECTION ----------------
+interface RateBucket {
+  timestamps: number[];
+  lastSentAt: number;
+}
+
+const phoneRateBuckets = new Map<string, RateBucket>();
+const ipRateBuckets = new Map<string, RateBucket>();
+const OTP_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
+const OTP_COOLDOWN_MS = 60 * 1000; // 60 seconds
+const MAX_OTP_PER_PHONE = 5;
+const MAX_OTP_PER_IP = 12;
+
+export function validatePhoneNumber(rawPhone: string): { valid: boolean; formatted: string; error?: string } {
+  const cleaned = String(rawPhone || '').replace(/[\s()-]/g, '');
+  if (!cleaned.startsWith('+')) {
+    return { valid: false, formatted: '', error: 'Phone number must include country code (e.g. +91).' };
+  }
+  if (cleaned.startsWith('+91')) {
+    const national = cleaned.slice(3);
+    if (!/^[6-9]\d{9}$/.test(national)) {
+      return {
+        valid: false,
+        formatted: '',
+        error: 'Enter a valid 10-digit Indian mobile number starting with 6, 7, 8, or 9.',
+      };
+    }
+    return { valid: true, formatted: `+91${national}` };
+  }
+  if (!/^\+[1-9]\d{7,14}$/.test(cleaned)) {
+    return { valid: false, formatted: '', error: 'Enter a valid international mobile number in E.164 format.' };
+  }
+  return { valid: true, formatted: cleaned };
+}
+
+export function checkOtpRateLimit(
+  phone: string,
+  ip: string
+): { allowed: boolean; retryAfterSeconds?: number; error?: string } {
+  const now = Date.now();
+
+  const pBucket = phoneRateBuckets.get(phone) || { timestamps: [], lastSentAt: 0 };
+  pBucket.timestamps = pBucket.timestamps.filter((t) => now - t < OTP_WINDOW_MS);
+
+  if (pBucket.lastSentAt > 0 && now - pBucket.lastSentAt < OTP_COOLDOWN_MS) {
+    const retryAfterSeconds = Math.ceil((OTP_COOLDOWN_MS - (now - pBucket.lastSentAt)) / 1000);
+    return {
+      allowed: false,
+      retryAfterSeconds,
+      error: `Please wait ${retryAfterSeconds}s before requesting another OTP.`,
+    };
+  }
+
+  if (pBucket.timestamps.length >= MAX_OTP_PER_PHONE) {
+    const oldest = pBucket.timestamps[0];
+    const retryAfterSeconds = Math.ceil((OTP_WINDOW_MS - (now - oldest)) / 1000);
+    return {
+      allowed: false,
+      retryAfterSeconds,
+      error: 'Too many OTP requests for this mobile number. Try again in a few minutes.',
+    };
+  }
+
+  const iBucket = ipRateBuckets.get(ip) || { timestamps: [], lastSentAt: 0 };
+  iBucket.timestamps = iBucket.timestamps.filter((t) => now - t < OTP_WINDOW_MS);
+  if (iBucket.timestamps.length >= MAX_OTP_PER_IP) {
+    return {
+      allowed: false,
+      retryAfterSeconds: 300,
+      error: 'Too many OTP requests from this network. Please wait before retrying.',
+    };
+  }
+
+  pBucket.timestamps.push(now);
+  pBucket.lastSentAt = now;
+  phoneRateBuckets.set(phone, pBucket);
+
+  iBucket.timestamps.push(now);
+  iBucket.lastSentAt = now;
+  ipRateBuckets.set(ip, iBucket);
+
+  return { allowed: true };
+}
+
 export async function authenticateRequest(
   req: AuthenticatedRequest,
   res: Response,
@@ -43,7 +127,7 @@ export async function authenticateRequest(
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
 
   if (!token) {
-    res.status(401).json({ error: 'Authentication required. Please sign in with Supabase Auth.' });
+    res.status(401).json({ error: 'Authentication required. Please sign in with Mobile OTP.' });
     return;
   }
 
@@ -62,7 +146,8 @@ export async function authenticateRequest(
     const user = data.user;
     const scopedClient = supabaseWriter || createScopedClient(token);
     let role: UserRole = 'Viewer';
-    let fullName = String(user.user_metadata?.full_name || user.email?.split('@')[0] || 'Operator');
+    const metaName = String(user.user_metadata?.full_name || '').trim();
+    let profileName = '';
 
     if (scopedClient) {
       const { data: profile } = await scopedClient
@@ -73,15 +158,23 @@ export async function authenticateRequest(
 
       if (profile) {
         role = profile.role as UserRole;
-        fullName = profile.full_name || fullName;
+        profileName = String(profile.full_name || '').trim();
       }
     }
+
+    const normalizedProfileName =
+      profileName && profileName.toLowerCase() !== 'user' ? profileName : '';
+    const resolvedFullName = metaName || normalizedProfileName;
+    const needsProfile = Boolean(user.phone && !resolvedFullName);
+    const phone = user.phone ? (user.phone.startsWith('+') ? user.phone : `+${user.phone}`) : undefined;
 
     req.authUser = {
       id: user.id,
       email: user.email || '',
-      fullName,
+      phone,
+      fullName: resolvedFullName || (phone ? `Operator ${phone.slice(-4)}` : 'Operator'),
       role,
+      needsProfile,
       accessToken: token,
     };
     next();
@@ -98,6 +191,7 @@ export function requireRoles(...allowedRoles: UserRole[]) {
     }
 
     if (!allowedRoles.includes(req.authUser.role)) {
+      const actorIdent = req.authUser.phone || req.authUser.email || req.authUser.id;
       store.update((draft) => {
         draft.auditLogs.unshift({
           id: `AUD-${Date.now()}`,
@@ -105,7 +199,7 @@ export function requireRoles(...allowedRoles: UserRole[]) {
           actorRole: req.authUser!.role,
           action: 'FORBIDDEN_ACTION_BLOCKED',
           target: req.path,
-          details: `${req.authUser!.email} (${req.authUser!.role}) attempted ${req.method} ${req.path}. Allowed: ${allowedRoles.join(', ')}.`,
+          details: `${actorIdent} (${req.authUser!.role}) attempted ${req.method} ${req.path}. Allowed: ${allowedRoles.join(', ')}.`,
         });
         draft.auditLogs = draft.auditLogs.slice(0, 80);
       });

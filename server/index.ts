@@ -23,9 +23,11 @@ import { getSupabaseStatus, supabaseWriter } from './supabaseClient.js';
 import {
   AuthenticatedRequest,
   authenticateRequest,
+  checkOtpRateLimit,
   createScopedClient,
   getPublicAuthConfig,
   requireRoles,
+  validatePhoneNumber,
 } from './authMiddleware.js';
 import { CITY_COORDINATES, computeStockStatus } from './seedData.js';
 import { resolveCityCoordinates, runMultiAgentSwarm } from './agentEngine.js';
@@ -79,6 +81,81 @@ app.get('/api/supabase/status', authenticateRequest, (_req: Request, res: Respon
 // ---------------- SUPABASE AUTH & USER ROLE MANAGEMENT ----------------
 app.get('/api/auth/config', (_req: Request, res: Response) => {
   res.json(getPublicAuthConfig());
+});
+
+app.post('/api/auth/otp-preflight', (req: Request, res: Response) => {
+  const { phone } = req.body || {};
+  const validation = validatePhoneNumber(String(phone || ''));
+  if (!validation.valid) {
+    res.status(400).json({ error: validation.error });
+    return;
+  }
+
+  const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+  const rateCheck = checkOtpRateLimit(validation.formatted, clientIp);
+  if (!rateCheck.allowed) {
+    store.update((draft) => {
+      draft.auditLogs.unshift({
+        id: `AUD-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole: 'Viewer',
+        action: 'OTP_RATE_LIMITED',
+        target: `****${validation.formatted.slice(-4)}`,
+        details: `Rate limit triggered for phone ending ${validation.formatted.slice(-4)}.`,
+      });
+      draft.auditLogs = draft.auditLogs.slice(0, 80);
+    });
+    res.status(429).json({
+      error: rateCheck.error,
+      retryAfterSeconds: rateCheck.retryAfterSeconds ?? 60,
+    });
+    return;
+  }
+
+  res.json({ ok: true, formattedPhone: validation.formatted });
+});
+
+app.post('/api/auth/profile', authenticateRequest, async (req: AuthenticatedRequest, res: Response) => {
+  const { fullName } = req.body || {};
+  const cleaned = String(fullName || '').trim();
+  if (cleaned.length < 2 || cleaned.length > 80) {
+    res.status(400).json({ error: 'Full Name must be between 2 and 80 characters.' });
+    return;
+  }
+
+  const user = req.authUser!;
+  if (supabaseWriter) {
+    await supabaseWriter.from('user_profiles').upsert(
+      {
+        id: user.id,
+        email: user.email || user.phone || '',
+        full_name: cleaned,
+        role: user.role,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+  }
+
+  store.update((draft) => {
+    draft.auditLogs.unshift({
+      id: `AUD-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actorRole: user.role,
+      action: 'USER_PROFILE_COMPLETED',
+      target: user.phone || user.email || user.id,
+      details: `Operator profile saved for ${cleaned} (${user.role}).`,
+    });
+    draft.auditLogs = draft.auditLogs.slice(0, 80);
+  });
+
+  res.json({
+    user: {
+      ...user,
+      fullName: cleaned,
+      needsProfile: false,
+    },
+  });
 });
 
 app.get('/api/auth/me', authenticateRequest, (req: AuthenticatedRequest, res: Response) => {
@@ -157,14 +234,16 @@ app.patch(
       return;
     }
 
+    const actorIdent = req.authUser!.phone || req.authUser!.email || req.authUser!.id;
+    const targetIdent = data.email || data.full_name || id;
     store.update((draft) => {
       draft.auditLogs.unshift({
         id: `AUD-${Date.now()}`,
         timestamp: new Date().toISOString(),
         actorRole: req.authUser!.role,
         action: 'USER_ROLE_UPDATED',
-        target: data.email || id,
-        details: `${req.authUser!.email} changed role of ${data.email} to ${role}.`,
+        target: targetIdent,
+        details: `${actorIdent} changed role of ${targetIdent} to ${role}.`,
       });
       draft.auditLogs = draft.auditLogs.slice(0, 80);
     });

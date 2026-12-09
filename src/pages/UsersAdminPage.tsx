@@ -45,7 +45,7 @@ export const UsersAdminPage: React.FC = () => {
       setUsers((prev) => prev.map((u) => (u.id === userId ? { ...u, role: res.user.role } : u)));
       pushToast({
         title: 'Role Updated',
-        message: `${res.user.email} assigned role ${res.user.role}.`,
+        message: `${res.user.phone || res.user.email || res.user.fullName} assigned role ${res.user.role}.`,
         tone: 'success',
       });
     } catch (e) {
@@ -117,7 +117,7 @@ export const UsersAdminPage: React.FC = () => {
             <thead>
               <tr className="border-b border-slate-800 text-slate-400">
                 <th className="py-2.5 pr-3">Operator</th>
-                <th className="py-2.5 px-2">Email</th>
+                <th className="py-2.5 px-2">Mobile / Account</th>
                 <th className="py-2.5 px-2">Current Role</th>
                 <th className="py-2.5 pl-2 text-right">Assign Role</th>
               </tr>
@@ -130,7 +130,7 @@ export const UsersAdminPage: React.FC = () => {
                     <td className="py-3 pr-3 font-semibold text-white">
                       {u.fullName || 'Operator'} {isSelf && <span className="text-cyan-400">(You)</span>}
                     </td>
-                    <td className="py-3 px-2 text-slate-300">{u.email}</td>
+                    <td className="py-3 px-2 text-slate-300 font-mono-code">{u.phone || u.email || u.id.slice(0, 8)}</td>
                     <td className="py-3 px-2">
                       <StatusBadge label={u.role} />
                     </td>

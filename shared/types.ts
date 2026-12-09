@@ -300,8 +300,10 @@ export type LanguageCode = 'en' | 'te' | 'hi';
 export interface AuthUserProfile {
   id: string;
   email: string;
+  phone?: string;
   fullName: string;
   role: UserRole;
+  needsProfile?: boolean;
   createdAt?: string;
 }
 

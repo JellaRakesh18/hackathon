@@ -47,6 +47,16 @@ export const api = {
     request<{ configured: boolean; supabaseUrl: string | null; publishableKey: string | null }>(
       '/api/auth/config'
     ),
+  otpPreflight: (phone: string) =>
+    request<{ ok: boolean; formattedPhone: string }>('/api/auth/otp-preflight', {
+      method: 'POST',
+      body: JSON.stringify({ phone }),
+    }),
+  saveProfile: (fullName: string) =>
+    request<{ user: AuthUserProfile }>('/api/auth/profile', {
+      method: 'POST',
+      body: JSON.stringify({ fullName }),
+    }),
   getMe: () => request<{ user: AuthUserProfile }>('/api/auth/me'),
   getSupabaseStatus: () =>
     request<{ configured: boolean; projectRef: string | null; writeEnabled: boolean }>(

@@ -79,8 +79,9 @@ interface AppContextValue {
   isOnline: boolean;
   lastSyncedAt: string | null;
   isCachedOffline: boolean;
-  signIn: (email: string, password: string) => Promise<void>;
-  signUp: (email: string, password: string, fullName: string) => Promise<{ needsEmailConfirmation: boolean }>;
+  sendPhoneOtp: (formattedPhoneNumber: string) => Promise<void>;
+  verifyPhoneOtp: (formattedPhoneNumber: string, enteredOTP: string) => Promise<void>;
+  completePhoneProfile: (fullName: string) => Promise<void>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
@@ -235,51 +236,88 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [refreshProfile]);
 
-  const signIn = useCallback(
-    async (email: string, password: string) => {
+  const sendPhoneOtp = useCallback(async (formattedPhoneNumber: string) => {
+    const client = await getSupabaseBrowserClient();
+    if (!client) throw new Error('Supabase Auth client unavailable.');
+
+    const preflight = await api.otpPreflight(formattedPhoneNumber);
+    const { error: authErr } = await client.auth.signInWithOtp({
+      phone: preflight.formattedPhone,
+    });
+
+    if (authErr) {
+      if (
+        authErr.message.toLowerCase().includes('unsupported phone provider') ||
+        authErr.code === 'phone_provider_disabled'
+      ) {
+        throw new Error(
+          'Supabase Phone Authentication is currently disabled or missing an SMS provider (Twilio / MessageBird / Vonage / Textlocal). Enable Phone Auth and add your SMS provider credentials in Supabase Dashboard -> Authentication -> Providers -> Phone.'
+        );
+      }
+      throw new Error(authErr.message);
+    }
+
+    pushToast({
+      title: 'OTP Sent via SMS',
+      message: `A 6-digit verification code has been sent to ${preflight.formattedPhone}.`,
+      tone: 'success',
+    });
+  }, [pushToast]);
+
+  const verifyPhoneOtp = useCallback(
+    async (formattedPhoneNumber: string, enteredOTP: string) => {
       const client = await getSupabaseBrowserClient();
       if (!client) throw new Error('Supabase Auth client unavailable.');
-      const { data, error: authErr } = await client.auth.signInWithPassword({
-        email: email.trim(),
-        password,
+
+      const { data, error: verifyErr } = await client.auth.verifyOtp({
+        phone: formattedPhoneNumber,
+        token: enteredOTP.trim(),
+        type: 'sms',
       });
-      if (authErr) throw new Error(authErr.message);
-      accessTokenRef.current = data.session?.access_token || null;
+
+      if (verifyErr) {
+        throw new Error(verifyErr.message);
+      }
+      if (!data.session?.access_token) {
+        throw new Error('OTP verified, but no active session token was returned.');
+      }
+
+      accessTokenRef.current = data.session.access_token;
       await refreshProfile();
+      setActivePage('dashboard');
       pushToast({
         title: 'Authenticated',
-        message: `Signed in as ${email.trim()}.`,
+        message: `Mobile number ${formattedPhoneNumber} verified.`,
         tone: 'success',
       });
     },
-    [pushToast, refreshProfile]
+    [pushToast, refreshProfile, setActivePage]
   );
 
-  const signUp = useCallback(
-    async (email: string, password: string, fullName: string) => {
+  const completePhoneProfile = useCallback(
+    async (fullName: string) => {
+      const cleaned = fullName.trim();
+      if (cleaned.length < 2) {
+        throw new Error('Please enter your Full Name (at least 2 characters).');
+      }
       const client = await getSupabaseBrowserClient();
       if (!client) throw new Error('Supabase Auth client unavailable.');
-      const { data, error: authErr } = await client.auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          data: { full_name: fullName.trim() },
-        },
+
+      const { error: metaErr } = await client.auth.updateUser({
+        data: { full_name: cleaned },
       });
-      if (authErr) throw new Error(authErr.message);
-      if (data.session?.access_token) {
-        accessTokenRef.current = data.session.access_token;
-        await refreshProfile();
-        pushToast({
-          title: 'Account Created',
-          message: `Signed in as ${email.trim()}.`,
-          tone: 'success',
-        });
-        return { needsEmailConfirmation: false };
-      }
-      return { needsEmailConfirmation: true };
+      if (metaErr) throw new Error(metaErr.message);
+
+      const res = await api.saveProfile(cleaned);
+      setSessionUser(res.user);
+      setActivePage('dashboard');
+      pushToast({
+        title: 'Profile Saved',
+        message: `Welcome to RescueNet AI, ${cleaned}.`,
+        tone: 'success',
+      });
     },
-    [pushToast, refreshProfile]
+    [pushToast, setActivePage]
   );
 
   const signOut = useCallback(async () => {
@@ -290,12 +328,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     accessTokenRef.current = null;
     setSessionUser(null);
     setState(null);
+    setActivePage('dashboard');
     pushToast({
       title: 'Signed Out',
       message: 'Session cleared securely.',
       tone: 'info',
     });
-  }, [pushToast]);
+  }, [pushToast, setActivePage]);
 
   useEffect(() => {
     const handleOnline = () => {
@@ -385,8 +424,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isOnline,
         lastSyncedAt,
         isCachedOffline,
-        signIn,
-        signUp,
+        sendPhoneOtp,
+        verifyPhoneOtp,
+        completePhoneProfile,
         signOut,
         refreshProfile,
       }}
