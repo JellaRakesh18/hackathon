@@ -69,16 +69,36 @@ export const AnalyticsPage: React.FC = () => {
     units,
   }));
 
-  // 3. Delivery success rate
-  const delivered = state.deliveries.filter((d) => d.status === 'Delivered').length;
-  const inTransit = state.deliveries.filter((d) => d.status === 'In Transit' || d.status === 'Dispatched').length;
-  const delayed = state.deliveries.filter((d) => d.status === 'Delayed').length;
+  // 3. Delivery success rate (exact stored counts)
+  const filteredDeliveries = state.deliveries.filter(
+    (d) =>
+      regionFilter === 'All' ||
+      d.destinationName.toLowerCase().includes(regionFilter.toLowerCase()) ||
+      d.originName.toLowerCase().includes(regionFilter.toLowerCase())
+  );
+  const delivered = filteredDeliveries.filter((d) => d.status === 'Delivered').length;
+  const inTransit = filteredDeliveries.filter((d) => d.status === 'In Transit' || d.status === 'Dispatched').length;
+  const delayed = filteredDeliveries.filter((d) => d.status === 'Delayed').length;
   const deliveryRateData = [
-    { name: 'Delivered', value: delivered || 1 },
+    { name: 'Delivered', value: delivered },
     { name: 'In Transit', value: inTransit },
     { name: 'Delayed', value: delayed },
-  ];
-  const successRatePct = Math.round((delivered / Math.max(1, state.deliveries.length)) * 100);
+  ].filter((d) => d.value > 0);
+  const successRatePct =
+    filteredDeliveries.length > 0 ? Math.round((delivered / filteredDeliveries.length) * 100) : 0;
+
+  // Incident Status Distribution (stored records)
+  const statusDistData = (['Active', 'Responding', 'Contained', 'Resolved'] as const).map((status) => ({
+    status,
+    count: filteredEmergencies.filter((e) => e.status === status).length,
+  }));
+
+  // AI Agent Execution Statistics (derived from live stored agent states + timeline)
+  const agentStatsData = state.agents.map((a) => ({
+    agent: a.name.replace(' Agent', ''),
+    events: state.agentTimeline.filter((t) => t.agentId === a.id).length,
+    confidence: a.confidenceScore,
+  }));
 
   // 4. Vehicle utilization
   const vehicleUtilData = [
@@ -88,14 +108,18 @@ export const AnalyticsPage: React.FC = () => {
     { status: 'Maintenance', count: state.vehicles.filter((v) => v.status === 'Maintenance').length },
   ];
 
-  // 5. Emergency response time (simulated historical trend)
+  // 5. Simulated Historical Benchmark + Current ETA
+  const avgActiveEta =
+    filteredDeliveries.length > 0
+      ? Math.round(filteredDeliveries.reduce((sum, d) => sum + d.etaMinutes, 0) / filteredDeliveries.length)
+      : 32;
   const responseTimeData = [
-    { window: '06:00', avgMinutes: 44 },
-    { window: '08:00', avgMinutes: 39 },
-    { window: '10:00', avgMinutes: 31 },
-    { window: '12:00', avgMinutes: 28 },
-    { window: '14:00', avgMinutes: 24 },
-    { window: 'Current Swarm', avgMinutes: 19 },
+    { window: '06:00 (Demo)', avgMinutes: 44 },
+    { window: '08:00 (Demo)', avgMinutes: 39 },
+    { window: '10:00 (Demo)', avgMinutes: 31 },
+    { window: '12:00 (Demo)', avgMinutes: 28 },
+    { window: '14:00 (Demo)', avgMinutes: 24 },
+    { window: 'Stored Avg ETA', avgMinutes: avgActiveEta },
   ];
 
   // 6. Resource availability
@@ -244,9 +268,9 @@ export const AnalyticsPage: React.FC = () => {
           <div className="text-lg font-bold text-white mt-0.5">{filteredEmergencies.length}</div>
         </div>
         <div className="glass-panel rounded-xl p-3">
-          <span className="text-slate-400">Critical / Resolved</span>
-          <div className="text-lg font-bold text-red-400 mt-0.5">
-            {filteredEmergencies.filter((e) => e.severity === 'Critical').length} /{' '}
+          <span className="text-slate-400">Open / Resolved Incidents</span>
+          <div className="text-lg font-bold text-orange-300 mt-0.5">
+            {filteredEmergencies.filter((e) => e.status !== 'Resolved').length} /{' '}
             <span className="text-emerald-400">{filteredEmergencies.filter((e) => e.status === 'Resolved').length}</span>
           </div>
         </div>
@@ -391,6 +415,40 @@ export const AnalyticsPage: React.FC = () => {
                 <YAxis stroke="#94a3b8" fontSize={11} />
                 <Tooltip contentStyle={tooltipStyle} />
                 <Bar dataKey="stock" fill="#06b6d4" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* 7. Incident Status Distribution */}
+        <div className="glass-panel rounded-2xl p-5">
+          <h3 className="text-sm font-bold text-white mb-1">7. Incident Status Distribution</h3>
+          <p className="text-xs text-slate-400 mb-3">Open vs Responding vs Contained vs Resolved incidents</p>
+          <div className="h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={statusDistData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
+                <XAxis dataKey="status" stroke="#94a3b8" fontSize={11} />
+                <YAxis stroke="#94a3b8" fontSize={11} allowDecimals={false} />
+                <Tooltip contentStyle={tooltipStyle} />
+                <Bar dataKey="count" fill="#f97316" radius={[6, 6, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* 8. AI Agent Execution Statistics */}
+        <div className="glass-panel rounded-2xl p-5">
+          <h3 className="text-sm font-bold text-white mb-1">8. AI Agent Execution Statistics</h3>
+          <p className="text-xs text-slate-400 mb-3">Recorded timeline actions &amp; confidence across all 7 swarm agents</p>
+          <div className="h-60">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={agentStatsData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" />
+                <XAxis dataKey="agent" stroke="#94a3b8" fontSize={10} />
+                <YAxis stroke="#94a3b8" fontSize={11} allowDecimals={false} />
+                <Tooltip contentStyle={tooltipStyle} />
+                <Bar dataKey="events" name="Recorded Executions" fill="#a855f7" radius={[6, 6, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>

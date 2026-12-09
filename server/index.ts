@@ -9,21 +9,29 @@ import {
   Coordinates,
   DeliveryOrder,
   Emergency,
+  EmergencyType,
   InventoryItem,
   LiveWeatherTelemetry,
   ReliefRequest,
   SeverityLevel,
   SosReport,
+  SosStatus,
   Supplier,
   SupplyCategory,
   UserRole,
 } from '../shared/types.js';
 import { store } from './store.js';
-import { getSupabaseStatus, supabaseWriter } from './supabaseClient.js';
+import {
+  deleteRecordFromSupabase,
+  getSupabaseStatus,
+  persistPublicSosToSupabase,
+  supabaseWriter,
+} from './supabaseClient.js';
 import {
   AuthenticatedRequest,
   authenticateRequest,
   checkOtpRateLimit,
+  createApiRateLimiter,
   createScopedClient,
   getPublicAuthConfig,
   releaseOtpCooldown,
@@ -31,12 +39,37 @@ import {
   validatePhoneNumber,
 } from './authMiddleware.js';
 import { CITY_COORDINATES, computeStockStatus } from './seedData.js';
-import { resolveCityCoordinates, runMultiAgentSwarm } from './agentEngine.js';
+import { getKnownCategories, resolveCityCoordinates, runMultiAgentSwarm } from './agentEngine.js';
+
+const VALID_EMERGENCY_TYPES: EmergencyType[] = [
+  'Flood',
+  'Cyclone',
+  'Earthquake',
+  'Fire',
+  'Medical Emergency',
+  'Other',
+];
+const VALID_SEVERITIES: SeverityLevel[] = ['Low', 'Medium', 'High', 'Critical'];
+const VALID_EMERGENCY_STATUSES = ['Active', 'Responding', 'Contained', 'Resolved'] as const;
+const VALID_DELIVERY_STATUSES = ['Scheduled', 'Dispatched', 'In Transit', 'Delivered', 'Delayed'] as const;
+const VALID_SOS_STATUSES: SosStatus[] = ['Submitted', 'Under Review', 'Verified', 'Assigned', 'Resolved'];
+
+const geocodeRateLimiter = createApiRateLimiter('map-geocode', 30, 60 * 1000);
+const swarmRateLimiter = createApiRateLimiter('agent-swarm', 20, 60 * 1000);
+const sosRateLimiter = createApiRateLimiter('public-sos', 10, 5 * 60 * 1000);
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3001;
 
-app.use(cors());
+app.disable('x-powered-by');
+app.use(cors({ origin: true, credentials: true }));
+app.use((_req: Request, res: Response, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 app.use(async (_req: Request, _res: Response, next) => {
   try {
@@ -44,6 +77,18 @@ app.use(async (_req: Request, _res: Response, next) => {
   } catch {
     // Non-fatal: continue with seeded/local state
   }
+  next();
+});
+app.use('/api', (_req: Request, res: Response, next) => {
+  const origJson = res.json.bind(res);
+  res.json = ((body?: unknown) => {
+    const pending = store.getPendingSync();
+    if (pending) {
+      void pending.finally(() => origJson(body));
+      return res;
+    }
+    return origJson(body);
+  }) as Response['json'];
   next();
 });
 
@@ -379,7 +424,7 @@ app.get('/api/map/config', (_req: Request, res: Response) => {
   });
 });
 
-app.get('/api/map/geocode', async (req: Request, res: Response) => {
+app.get('/api/map/geocode', geocodeRateLimiter, async (req: Request, res: Response) => {
   const q = String(req.query.q || '').trim();
   if (q.length < 2) {
     res.status(400).json({ error: 'Query must be at least 2 characters.' });
@@ -504,70 +549,82 @@ app.post(
   requireRoles('Administrator', 'Emergency Operator'),
   (req: AuthenticatedRequest, res: Response) => {
   const { title, type, location, severity, peopleAffected, requiredSupplies, description, autoDispatch } = req.body || {};
-  if (!title || typeof title !== 'string' || title.trim().length < 3) {
-    res.status(400).json({ error: 'Emergency title must be at least 3 characters.' });
+  if (!title || typeof title !== 'string' || title.trim().length < 3 || title.trim().length > 140) {
+    res.status(400).json({ error: 'Emergency title must be between 3 and 140 characters.' });
     return;
   }
-  if (!location || typeof location !== 'string') {
-    res.status(400).json({ error: 'Location is required.' });
+  if (!location || typeof location !== 'string' || location.trim().length < 2 || location.trim().length > 100) {
+    res.status(400).json({ error: 'Location must be between 2 and 100 characters.' });
     return;
   }
+  const normalizedType: EmergencyType = VALID_EMERGENCY_TYPES.includes(type) ? type : 'Flood';
+  const normalizedSeverity: SeverityLevel = VALID_SEVERITIES.includes(severity) ? severity : 'High';
   const affected = Number(peopleAffected);
-  if (!Number.isFinite(affected) || affected <= 0) {
-    res.status(400).json({ error: 'Number of people affected must be a positive number.' });
+  if (!Number.isFinite(affected) || affected <= 0 || affected > 1000000) {
+    res.status(400).json({ error: 'Number of people affected must be between 1 and 1,000,000.' });
+    return;
+  }
+  if (autoDispatch && req.authUser?.role === 'Emergency Operator') {
+    res.status(403).json({
+      error: 'Emergency Operators can log incidents & generate AI plans, but automated fleet dispatch requires Administrator or Logistics Manager approval.',
+    });
     return;
   }
 
   const { city, coords } = resolveCityCoordinates(location);
   const id = `EMG-${Math.floor(210 + Math.random() * 780)}`;
+  const validCategories = getKnownCategories();
   const suppliesList: Array<{ item: SupplyCategory; quantity: number }> = Array.isArray(requiredSupplies)
-    ? requiredSupplies.filter((s) => s && s.item && Number(s.quantity) > 0).map((s) => ({
-        item: s.item,
-        quantity: Number(s.quantity),
-      }))
+    ? requiredSupplies
+        .filter((s) => s && validCategories.includes(s.item) && Number(s.quantity) > 0)
+        .map((s) => ({
+          item: s.item,
+          quantity: Math.round(Number(s.quantity)),
+        }))
     : [];
 
   let generatedPlan = null;
+  const actorIdent = req.authUser!.phone || req.authUser!.email || req.authUser!.fullName;
   const updatedState = store.update((draft) => {
     const newEmergency: Emergency = {
       id,
       title: title.trim(),
-      type: type || 'Flood',
+      type: normalizedType,
       location: city,
       coordinates: coords,
-      severity: severity || 'High',
-      peopleAffected: affected,
+      severity: normalizedSeverity,
+      peopleAffected: Math.round(affected),
       requiredSupplies: suppliesList,
-      description: description?.trim() || 'Reported via RescueNet Command Console (Simulated).',
+      description: String(description || '').trim().slice(0, 800) || 'Reported via RescueNet Command Console (Simulated).',
       status: 'Active',
       reportedAt: new Date().toISOString(),
-      assignedOperator: 'Duty Operator',
+      assignedOperator: `${req.authUser!.fullName} (${req.authUser!.role})`,
       timeline: [
         {
           id: `${id}-T1`,
           stage: 'Emergency Reported',
           timestamp: new Date().toISOString(),
-          actor: 'Command Intake',
-          notes: `Logged ${type || 'Flood'} incident in ${city} (${affected} affected).`,
+          actor: actorIdent,
+          notes: `Logged ${normalizedType} incident in ${city} (${Math.round(affected)} affected).`,
         },
         {
           id: `${id}-T2`,
           stage: 'Mission Created',
           timestamp: new Date().toISOString(),
           actor: '7-Agent AI Swarm',
-          notes: 'Automated AI triage & supply recommendation generated (pending operator dispatch).',
+          notes: 'Automated AI triage & supply recommendation generated (awaiting authorized dispatch confirmation).',
         },
       ],
       isSimulated: true,
     };
 
     generatedPlan = runMultiAgentSwarm(draft, {
-      prompt: `${newEmergency.type} emergency "${newEmergency.title}" in ${city} affecting ${affected} people. ${newEmergency.description}`,
+      prompt: `${newEmergency.type} emergency "${newEmergency.title}" in ${city} affecting ${newEmergency.peopleAffected} people. ${newEmergency.description}`,
       explicitTitle: newEmergency.title,
       explicitType: newEmergency.type,
       explicitLocation: city,
       explicitSeverity: newEmergency.severity,
-      explicitPeopleAffected: affected,
+      explicitPeopleAffected: newEmergency.peopleAffected,
       explicitSupplies: suppliesList,
       autoDispatch: Boolean(autoDispatch),
       emergencyId: id,
@@ -576,6 +633,14 @@ app.post(
     newEmergency.aiResponsePlan = generatedPlan;
     if (autoDispatch && generatedPlan.dispatchedDeliveryIds && generatedPlan.dispatchedDeliveryIds.length > 0) {
       newEmergency.status = 'Responding';
+      newEmergency.assignedVehicleCode = generatedPlan.vehicleAllocation[0]?.vehicleCode;
+      newEmergency.timeline?.push({
+        id: `${id}-T3`,
+        stage: 'Vehicle Dispatched',
+        timestamp: new Date().toISOString(),
+        actor: `${req.authUser!.fullName} (${req.authUser!.role})`,
+        notes: `Authorized simulated convoy ${generatedPlan.dispatchedDeliveryIds.join(', ')}.`,
+      });
     }
     draft.emergencies.unshift(newEmergency);
     draft.notifications.unshift(
@@ -583,9 +648,17 @@ app.post(
         'Emergency',
         newEmergency.severity,
         `New ${newEmergency.severity} Emergency: ${newEmergency.title}`,
-        `${city} (${affected} affected). Multi-agent swarm generated response plan ${generatedPlan.id}.`
+        `${city} (${newEmergency.peopleAffected} affected). Multi-agent swarm generated response plan ${generatedPlan.id}.`
       )
     );
+    draft.auditLogs.unshift({
+      id: `AUD-${Date.now()}`,
+      timestamp: new Date().toISOString(),
+      actorRole: req.authUser!.role,
+      action: 'EMERGENCY_REPORTED',
+      target: id,
+      details: `${actorIdent} reported ${newEmergency.severity} ${newEmergency.type} in ${city}.`,
+    });
   });
 
   res.status(201).json({
@@ -595,6 +668,65 @@ app.post(
   });
 });
 
+app.post(
+  '/api/emergencies/:id/authorize-dispatch',
+  authenticateRequest,
+  requireRoles('Administrator', 'Logistics Manager'),
+  (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    const s = store.getState();
+    const targetEmg = s.emergencies.find((e) => e.id === id);
+    if (!targetEmg) {
+      res.status(404).json({ error: `Emergency ${id} not found.` });
+      return;
+    }
+
+    let generatedPlan = null;
+    const actorIdent = req.authUser!.phone || req.authUser!.email || req.authUser!.fullName;
+    const next = store.update((draft) => {
+      const em = draft.emergencies.find((e) => e.id === id);
+      if (!em) return;
+
+      generatedPlan = runMultiAgentSwarm(draft, {
+        prompt: `${em.type} emergency "${em.title}" in ${em.location} affecting ${em.peopleAffected} people. ${em.description}`,
+        explicitTitle: em.title,
+        explicitType: em.type,
+        explicitLocation: em.location,
+        explicitSeverity: em.severity,
+        explicitPeopleAffected: em.peopleAffected,
+        explicitSupplies: em.requiredSupplies,
+        autoDispatch: true,
+        emergencyId: id,
+      });
+
+      em.aiResponsePlan = generatedPlan;
+      if (generatedPlan.dispatchedDeliveryIds && generatedPlan.dispatchedDeliveryIds.length > 0) {
+        em.status = 'Responding';
+        em.assignedVehicleCode = generatedPlan.vehicleAllocation[0]?.vehicleCode;
+        em.timeline = em.timeline || [];
+        em.timeline.push({
+          id: `${id}-T${em.timeline.length + 1}`,
+          stage: 'Vehicle Dispatched',
+          timestamp: new Date().toISOString(),
+          actor: `${req.authUser!.fullName} (${req.authUser!.role})`,
+          notes: `Authorized simulated convoy ${generatedPlan.dispatchedDeliveryIds.join(', ')}.`,
+        });
+      }
+
+      draft.auditLogs.unshift({
+        id: `AUD-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        actorRole: req.authUser!.role,
+        action: 'EMERGENCY_DISPATCH_AUTHORIZED',
+        target: id,
+        details: `${actorIdent} authorized simulated dispatch for ${em.title} (${em.location}).`,
+      });
+    });
+
+    res.json({ plan: generatedPlan, state: next });
+  }
+);
+
 app.patch(
   '/api/emergencies/:id',
   authenticateRequest,
@@ -602,6 +734,14 @@ app.patch(
   (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { status, severity } = req.body || {};
+  if (status !== undefined && !VALID_EMERGENCY_STATUSES.includes(status)) {
+    res.status(400).json({ error: `Invalid emergency status '${status}'.` });
+    return;
+  }
+  if (severity !== undefined && !VALID_SEVERITIES.includes(severity)) {
+    res.status(400).json({ error: `Invalid emergency severity '${severity}'.` });
+    return;
+  }
   let found = false;
 
   const next = store.update((draft) => {
@@ -640,23 +780,22 @@ app.delete(
   '/api/emergencies/:id',
   authenticateRequest,
   requireRoles('Administrator'),
-  (req: AuthenticatedRequest, res: Response) => {
-  const { id } = req.params;
-  let removed = false;
-  const next = store.update((draft) => {
-    const before = draft.emergencies.length;
-    draft.emergencies = draft.emergencies.filter((e) => e.id !== id);
-    removed = draft.emergencies.length < before;
-  });
-  if (!removed) {
-    res.status(404).json({ error: `Emergency ${id} not found.` });
-    return;
+  async (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    let removed = false;
+    const next = store.update((draft) => {
+      const before = draft.emergencies.length;
+      draft.emergencies = draft.emergencies.filter((e) => e.id !== id);
+      removed = draft.emergencies.length < before;
+    });
+    if (!removed) {
+      res.status(404).json({ error: `Emergency ${id} not found.` });
+      return;
+    }
+    await deleteRecordFromSupabase('emergencies', id, req.authUser!.accessToken);
+    res.json(next);
   }
-  if (supabaseWriter) {
-    void supabaseWriter.from('emergencies').delete().eq('id', id);
-  }
-  res.json(next);
-});
+);
 
 // ---------------- INVENTORY ----------------
 app.get('/api/inventory', authenticateRequest, (_req: Request, res: Response) => {
@@ -671,6 +810,10 @@ app.post(
   const { name, category, quantity, unit, minThreshold, supplierId, warehouseLocation } = req.body || {};
   if (!name || !category || !warehouseLocation) {
     res.status(400).json({ error: 'Product name, category, and warehouse location are required.' });
+    return;
+  }
+  if (!getKnownCategories().includes(category)) {
+    res.status(400).json({ error: `Invalid supply category '${category}'.` });
     return;
   }
   const qty = Number(quantity);
@@ -764,23 +907,22 @@ app.delete(
   '/api/inventory/:id',
   authenticateRequest,
   requireRoles('Administrator', 'Logistics Manager'),
-  (req: AuthenticatedRequest, res: Response) => {
-  const { id } = req.params;
-  let removed = false;
-  const next = store.update((draft) => {
-    const before = draft.inventory.length;
-    draft.inventory = draft.inventory.filter((i) => i.id !== id);
-    removed = draft.inventory.length < before;
-  });
-  if (!removed) {
-    res.status(404).json({ error: `Inventory item ${id} not found.` });
-    return;
+  async (req: AuthenticatedRequest, res: Response) => {
+    const { id } = req.params;
+    let removed = false;
+    const next = store.update((draft) => {
+      const before = draft.inventory.length;
+      draft.inventory = draft.inventory.filter((i) => i.id !== id);
+      removed = draft.inventory.length < before;
+    });
+    if (!removed) {
+      res.status(404).json({ error: `Inventory item ${id} not found.` });
+      return;
+    }
+    await deleteRecordFromSupabase('inventory_items', id, req.authUser!.accessToken);
+    res.json(next);
   }
-  if (supabaseWriter) {
-    void supabaseWriter.from('inventory_items').delete().eq('id', id);
-  }
-  res.json(next);
-});
+);
 
 // ---------------- SUPPLIERS ----------------
 app.get('/api/suppliers', authenticateRequest, (_req: Request, res: Response) => {
@@ -1108,6 +1250,10 @@ app.patch(
   (req: AuthenticatedRequest, res: Response) => {
   const { id } = req.params;
   const { status, progressPercent } = req.body || {};
+  if (status !== undefined && !VALID_DELIVERY_STATUSES.includes(status)) {
+    res.status(400).json({ error: `Invalid delivery status '${status}'.` });
+    return;
+  }
   let found = false;
 
   const next = store.update((draft) => {
@@ -1160,6 +1306,7 @@ app.patch(
 // ---------------- AI AGENT SWARM SIMULATION ----------------
 app.post(
   '/api/agents/simulate',
+  swarmRateLimiter,
   authenticateRequest,
   requireRoles('Administrator', 'Emergency Operator', 'Logistics Manager'),
   (req: AuthenticatedRequest, res: Response) => {
@@ -1495,18 +1642,29 @@ app.post(
 });
 
 // ---------------- PUBLIC SOS REPORTING ----------------
-app.post('/api/sos', (req: Request, res: Response) => {
+app.post('/api/sos', sosRateLimiter, async (req: Request, res: Response) => {
   const { category, location, coordinates, description, peopleAffected, contact } = req.body || {};
-  if (!location || !description) {
-    res.status(400).json({ error: 'Location and description are required for SOS submission.' });
+  if (!location || typeof location !== 'string' || location.trim().length < 2 || !description || typeof description !== 'string' || description.trim().length < 5) {
+    res.status(400).json({ error: 'Location (2+ chars) and description (5+ chars) are required for SOS submission.' });
+    return;
+  }
+  const normalizedCategory: EmergencyType = VALID_EMERGENCY_TYPES.includes(category) ? category : 'Flood';
+  const affectedCount = Number(peopleAffected) || 1;
+  if (!Number.isFinite(affectedCount) || affectedCount < 1 || affectedCount > 100000) {
+    res.status(400).json({ error: 'People affected must be between 1 and 100,000.' });
     return;
   }
 
   const resolved = resolveCityCoordinates(String(location));
-  const coords: Coordinates =
-    coordinates && typeof coordinates.lat === 'number' && typeof coordinates.lng === 'number'
-      ? coordinates
-      : resolved.coords;
+  const validCoords =
+    coordinates &&
+    typeof coordinates.lat === 'number' &&
+    typeof coordinates.lng === 'number' &&
+    coordinates.lat >= -90 &&
+    coordinates.lat <= 90 &&
+    coordinates.lng >= -180 &&
+    coordinates.lng <= 180;
+  const coords: Coordinates = validCoords ? coordinates : resolved.coords;
 
   const rawContact = String(contact || '').trim();
   const masked = rawContact
@@ -1523,11 +1681,11 @@ app.post('/api/sos', (req: Request, res: Response) => {
 
     createdSos = {
       id: `SOS-${Math.floor(910 + Math.random() * 880)}`,
-      category: category || 'Flood',
-      location: String(location).trim(),
+      category: normalizedCategory,
+      location: String(location).trim().slice(0, 120),
       coordinates: coords,
-      description: String(description).trim(),
-      peopleAffected: Math.max(1, Number(peopleAffected) || 1),
+      description: String(description).trim().slice(0, 600),
+      peopleAffected: Math.round(affectedCount),
       contactProvided: Boolean(rawContact),
       contactMasked: masked,
       status: 'Submitted',
@@ -1547,6 +1705,9 @@ app.post('/api/sos', (req: Request, res: Response) => {
     );
   });
 
+  if (createdSos) {
+    await persistPublicSosToSupabase(createdSos);
+  }
   res.status(201).json({ sos: createdSos, state: next });
 });
 
@@ -1557,6 +1718,10 @@ app.patch(
   (req: AuthenticatedRequest, res: Response) => {
     const { id } = req.params;
     const { status, promoteToEmergency } = req.body || {};
+    if (status !== undefined && !VALID_SOS_STATUSES.includes(status)) {
+      res.status(400).json({ error: `Invalid SOS status '${status}'.` });
+      return;
+    }
     const actorRole = req.authUser!.role;
 
   let found = false;
@@ -1641,7 +1806,7 @@ app.post(
         actorRole: req.authUser!.role,
         action: String(action || 'ACTION'),
         target: String(target || 'SYSTEM'),
-        details: `${req.authUser!.email}: ${String(details || '')}`,
+        details: `${req.authUser!.phone || req.authUser!.email || req.authUser!.id}: ${String(details || '')}`,
       });
       draft.auditLogs = draft.auditLogs.slice(0, 80);
     });
@@ -1664,7 +1829,11 @@ if (!process.env.VERCEL && fs.existsSync(path.join(distDir, 'index.html'))) {
   });
 }
 
-if (!process.env.VERCEL) {
+const isMainEntry =
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === path.resolve(__filename);
+
+if (!process.env.VERCEL && isMainEntry) {
   app.listen(PORT, () => {
     console.log(`[RescueNet AI] Command API running on http://localhost:${PORT}`);
   });

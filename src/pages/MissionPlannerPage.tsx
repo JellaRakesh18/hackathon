@@ -40,11 +40,13 @@ export const MissionPlannerPage: React.FC = () => {
   const [plan, setPlan] = useState<MissionPlan | null>(state?.lastSimulationPlan || null);
   const t = TRANSLATIONS[language];
 
+  const canDispatch = role === 'Administrator' || role === 'Logistics Manager';
+
   const handleAuthorizeDispatch = async () => {
-    if (role === 'Viewer') {
+    if (!canDispatch) {
       pushToast({
         title: 'Authorization Required',
-        message: 'Viewer role cannot authorize high-impact dispatches.',
+        message: 'Fleet dispatch requires Administrator or Logistics Manager approval.',
         tone: 'warning',
       });
       return;
@@ -348,20 +350,52 @@ export const MissionPlannerPage: React.FC = () => {
             </div>
 
             <div className="glass-panel rounded-2xl p-5">
-              <div className="flex items-center gap-2 mb-3">
-                <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                <h3 className="text-base font-bold text-white">7. Agent Decision Log</h3>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                  <h3 className="text-base font-bold text-white">7. Agent Decision Log &amp; Reasoning</h3>
+                </div>
+                <StatusBadge label={plan.mode} tone="info" />
               </div>
-              <div className="space-y-2 max-h-64 overflow-y-auto pr-1 text-xs">
-                {plan.agentDecisionLog.map((log) => (
-                  <div key={log.id} className="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-cyan-300">{log.agentName}</span>
-                      <span className="text-[10px] text-slate-500">{log.phase}</span>
-                    </div>
-                    <p className="text-slate-300 mt-1">{log.message}</p>
-                  </div>
-                ))}
+              {plan.deduplicationNote && (
+                <div className="mb-2.5 px-3 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-[11px] text-cyan-200">
+                  {plan.deduplicationNote}
+                </div>
+              )}
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1 text-xs">
+                {plan.agentExecutionTraces && plan.agentExecutionTraces.length > 0
+                  ? plan.agentExecutionTraces.map((tr) => (
+                      <div key={tr.agentId} className="p-3 rounded-xl bg-slate-900/75 border border-slate-800 space-y-1">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-cyan-300">
+                            Step {tr.stepNumber}: {tr.agentName}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <StatusBadge label={tr.executionStatus} />
+                            <span className="text-[10px] font-mono-code text-slate-500">{tr.durationMs}ms</span>
+                          </div>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          <b>Input:</b> {tr.inputSummary}
+                        </p>
+                        <p className="text-slate-200">
+                          <b>Output:</b> {tr.outputSummary}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          <b>Reasoning:</b> {tr.reasoning}
+                        </p>
+                        <p className="text-[10px] text-amber-300/80">Engine: {tr.engineMode}</p>
+                      </div>
+                    ))
+                  : plan.agentDecisionLog.map((log) => (
+                      <div key={log.id} className="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-cyan-300">{log.agentName}</span>
+                          <span className="text-[10px] text-slate-500">{log.phase}</span>
+                        </div>
+                        <p className="text-slate-300 mt-1">{log.message}</p>
+                      </div>
+                    ))}
               </div>
             </div>
           </div>
@@ -376,10 +410,13 @@ export const MissionPlannerPage: React.FC = () => {
               {(!plan.dispatchedDeliveryIds || plan.dispatchedDeliveryIds.length === 0) ? (
                 <button
                   onClick={handleAuthorizeDispatch}
-                  disabled={running || role === 'Viewer'}
+                  disabled={running || !canDispatch}
+                  title={canDispatch ? 'Authorize simulated convoy dispatch' : 'Requires Administrator or Logistics Manager role'}
                   className="px-4 py-2 rounded-xl text-xs font-semibold bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-lg shadow-emerald-500/20 hover:brightness-110 disabled:opacity-40 transition"
                 >
-                  Authorize &amp; Dispatch Fleet ({role})
+                  {canDispatch
+                    ? `Authorize & Dispatch Fleet (${role})`
+                    : `Dispatch Locked (${role})`}
                 </button>
               ) : (
                 <StatusBadge

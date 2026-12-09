@@ -55,6 +55,27 @@ export function releaseOtpCooldown(phone: string): void {
   }
 }
 
+const apiRateBuckets = new Map<string, number[]>();
+
+export function createApiRateLimiter(bucketName: string, maxRequests: number, windowMs: number) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = `${bucketName}:${ip}`;
+    const now = Date.now();
+    const recent = (apiRateBuckets.get(key) || []).filter((t) => now - t < windowMs);
+    if (recent.length >= maxRequests) {
+      res.status(429).json({
+        error: `Too many requests to ${bucketName}. Please slow down and try again shortly.`,
+        retryAfterSeconds: Math.max(5, Math.ceil(windowMs / 1000)),
+      });
+      return;
+    }
+    recent.push(now);
+    apiRateBuckets.set(key, recent);
+    next();
+  };
+}
+
 export function validatePhoneNumber(rawPhone: string): { valid: boolean; formatted: string; error?: string } {
   const cleaned = String(rawPhone || '').replace(/[\s()-]/g, '');
   if (!cleaned.startsWith('+')) {

@@ -44,11 +44,11 @@ export const AgentsPage: React.FC = () => {
         setSimulatingStep(i);
         await new Promise((r) => setTimeout(r, 320));
       }
-      const res = await api.runSwarmSimulation({ scenario: 'vijayawada-demo', autoDispatch: true });
+      const res = await api.runSwarmSimulation({ scenario: 'vijayawada-demo', autoDispatch: false });
       setState(res.state);
       pushToast({
         title: 'Vijayawada Swarm Demo Complete',
-        message: 'All 7 agents completed detection, weather scan, sourcing, routing, allocation, and dispatch.',
+        message: 'All 7 agents completed detection, weather scan, sourcing, routing, allocation, and plan synthesis.',
         tone: 'success',
       });
     } catch (err) {
@@ -170,9 +170,25 @@ export const AgentsPage: React.FC = () => {
                     <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Current Task</span>
                     <span className="text-slate-200 mt-0.5 block">{agent.currentTask}</span>
                   </div>
+                  {agent.responsibility && (
+                    <div className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Responsibility &amp; Input</span>
+                      <span className="text-slate-300 mt-0.5 block leading-relaxed">{agent.responsibility}</span>
+                      {agent.lastInputSummary && (
+                        <span className="text-[11px] text-cyan-300/80 mt-1 block font-mono-code">
+                          In: {agent.lastInputSummary}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="p-2.5 rounded-xl bg-slate-900/75 border border-slate-800">
                     <span className="text-[10px] uppercase tracking-wider text-slate-400 block">Output / Result</span>
                     <span className="text-cyan-100 mt-0.5 block leading-relaxed">{agent.outputSummary}</span>
+                    {agent.lastReasoning && (
+                      <span className="text-[11px] text-slate-400 mt-1 block">
+                        Reasoning: {agent.lastReasoning}
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>

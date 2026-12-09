@@ -22,6 +22,7 @@ class PersistentStore {
   private state: AppStateSnapshot;
   private supabaseHydrated = false;
   private hydrationPromise: Promise<void>;
+  private pendingSync: Promise<void> | null = null;
 
   constructor() {
     this.state = this.load();
@@ -30,6 +31,10 @@ class PersistentStore {
 
   public async ensureHydrated(): Promise<void> {
     await this.hydrationPromise;
+  }
+
+  public getPendingSync(): Promise<void> | null {
+    return this.pendingSync;
   }
 
   private async hydrateFromSupabase(): Promise<void> {
@@ -99,14 +104,24 @@ class PersistentStore {
   public update(mutator: (draft: AppStateSnapshot) => void): AppStateSnapshot {
     mutator(this.state);
     this.saveLocal(this.state);
-    void syncSnapshotToSupabase(this.state, getCurrentAuthToken());
+    const syncJob = syncSnapshotToSupabase(this.state, getCurrentAuthToken()).finally(() => {
+      if (this.pendingSync === syncJob) {
+        this.pendingSync = null;
+      }
+    });
+    this.pendingSync = syncJob;
     return this.state;
   }
 
   public resetToSeed(): AppStateSnapshot {
     this.state = createInitialState();
     this.saveLocal(this.state);
-    void syncSnapshotToSupabase(this.state, getCurrentAuthToken());
+    const syncJob = syncSnapshotToSupabase(this.state, getCurrentAuthToken()).finally(() => {
+      if (this.pendingSync === syncJob) {
+        this.pendingSync = null;
+      }
+    });
+    this.pendingSync = syncJob;
     return this.state;
   }
 }

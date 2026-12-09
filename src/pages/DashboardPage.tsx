@@ -105,12 +105,12 @@ export const DashboardPage: React.FC = () => {
   const handleLaunchVijayawadaDemo = async () => {
     setRunningDemo(true);
     try {
-      const res = await api.runSwarmSimulation({ scenario: 'vijayawada-demo', autoDispatch: true });
+      const res = await api.runSwarmSimulation({ scenario: 'vijayawada-demo', autoDispatch: false });
       setState(res.state);
       setFocusCoords({ lat: 16.5062, lng: 80.648, zoom: 8 });
       pushToast({
         title: 'Vijayawada Swarm Demo Executed',
-        message: 'All 7 AI agents coordinated relief supplies & simulated fleet dispatch.',
+        message: 'All 7 AI agents analyzed the scenario & prepared a consensus plan (awaiting human dispatch approval).',
         tone: 'success',
       });
     } catch (err) {

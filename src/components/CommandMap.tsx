@@ -783,7 +783,7 @@ export const CommandMap: React.FC<CommandMapProps> = ({
           <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" /> Vehicle (V)</span>
         </div>
         <span className="text-slate-500">
-          Map Provider: {activeProvider} • Telemetry: Simulated
+          Verified Imagery: {activeProvider} • Operational Overlay: Simulated Data
         </span>
       </div>
     </div>

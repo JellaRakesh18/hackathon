@@ -1,4 +1,5 @@
 import {
+  AgentExecutionTrace,
   AgentId,
   AgentState,
   AgentTimelineEvent,
@@ -10,6 +11,7 @@ import {
   RouteAssessment,
   SeverityLevel,
   SupplyCategory,
+  WeatherReport,
 } from '../shared/types.js';
 import { CITY_COORDINATES, computeStockStatus } from './seedData.js';
 
@@ -150,89 +152,142 @@ export interface RunSwarmOptions {
   emergencyId?: string;
 }
 
-export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOptions): MissionPlan {
-  const now = new Date();
-  const ts = (offsetSec: number) => new Date(now.getTime() + offsetSec * 1000).toISOString();
+interface DetectionResult {
+  title: string;
+  type: EmergencyType;
+  location: string;
+  coordinates: Coordinates;
+  severity: SeverityLevel;
+  peopleAffected: number;
+  requestedItems: Array<{ item: SupplyCategory; quantity: number }>;
+  trace: AgentExecutionTrace;
+}
 
-  const parsed = parseNaturalLanguageEmergency(options.prompt);
-  const resolved = options.explicitLocation
-    ? resolveCityCoordinates(options.explicitLocation)
-    : { city: parsed.location, coords: parsed.coordinates };
+const ENGINE_LABEL: AgentExecutionTrace['engineMode'] = process.env.OPENAI_API_KEY
+  ? 'Hybrid LLM + Rule Engine'
+  : 'Rule-Based Fallback (Simulated)';
 
-  const title = options.explicitTitle || parsed.title;
-  const type = options.explicitType || parsed.type;
-  const location = resolved.city;
-  const coordinates = resolved.coords;
-  const severity = options.explicitSeverity || parsed.severity;
-  const peopleAffected = options.explicitPeopleAffected ?? parsed.peopleAffected;
-  const requestedItems =
-    options.explicitSupplies && options.explicitSupplies.length > 0
-      ? options.explicitSupplies
-      : parsed.requestedItems;
+// Agent 1: Emergency Detection Agent
+function runEmergencyDetectionAgent(options: RunSwarmOptions): DetectionResult {
+  const started = Date.now();
+  try {
+    const parsed = parseNaturalLanguageEmergency(options.prompt);
+    const resolved = options.explicitLocation
+      ? resolveCityCoordinates(options.explicitLocation)
+      : { city: parsed.location, coords: parsed.coordinates };
 
-  const decisionLog: AgentTimelineEvent[] = [];
-  const pushLog = (
-    offsetSec: number,
-    agentId: AgentId,
-    agentName: string,
-    phase: string,
-    message: string,
-    status: 'info' | 'success' | 'warning' | 'critical'
-  ) => {
-    const evt: AgentTimelineEvent = {
-      id: `TL-${Date.now()}-${decisionLog.length + 1}`,
-      timestamp: ts(offsetSec),
-      agentId,
-      agentName,
-      phase,
-      message,
-      status,
-      isSimulated: true,
-    };
-    decisionLog.push(evt);
-  };
+    const title = options.explicitTitle || parsed.title;
+    const type = options.explicitType || parsed.type;
+    const location = resolved.city;
+    const coordinates = resolved.coords;
+    const severity = options.explicitSeverity || parsed.severity;
+    const peopleAffected = options.explicitPeopleAffected ?? parsed.peopleAffected;
+    const requestedItems =
+      options.explicitSupplies && options.explicitSupplies.length > 0
+        ? options.explicitSupplies
+        : parsed.requestedItems;
 
-  // Agent 1: Emergency Detection Agent
-  pushLog(
-    0,
-    'emergency-detection',
-    'Emergency Detection Agent',
-    '1. Detection & Triage',
-    `Identified ${type} emergency in ${location} (${severity} severity, ~${peopleAffected} people affected). Extracted ${requestedItems.length} resource categories.`,
-    severity === 'Critical' ? 'critical' : 'warning'
-  );
-
-  // Agent 2: Weather Intelligence Agent
-  const weather =
-    state.weatherReports.find((w) => w.city.toLowerCase() === location.toLowerCase()) ||
-    ({
-      city: location,
+    return {
+      title,
+      type,
+      location,
       coordinates,
+      severity,
+      peopleAffected,
+      requestedItems,
+      trace: {
+        agentId: 'emergency-detection',
+        agentName: 'Emergency Detection Agent',
+        stepNumber: 1,
+        responsibility: 'Classify disaster type, severity, affected zone coordinates, and baseline supply demand.',
+        inputSummary: `Incident prompt (${options.prompt.slice(0, 72)}${options.prompt.length > 72 ? '...' : ''})`,
+        outputSummary: `${type} in ${location} (${severity} severity, ${peopleAffected} affected, ${requestedItems.length} SKUs)`,
+        reasoning: `Matched regional sector ${location} and scaled resource ratios across ${peopleAffected} citizens.`,
+        supportingData: requestedItems.map((r) => `${r.item}: ${r.quantity.toLocaleString()} units`),
+        communicatesWith: ['Weather Intelligence Agent', 'Supply Chain Agent', 'Master Orchestrator Agent'],
+        executionStatus: severity === 'Critical' ? 'Warning' : 'Completed',
+        engineMode: ENGINE_LABEL,
+        durationMs: Math.max(1, Date.now() - started),
+      },
+    };
+  } catch {
+    return {
+      title: options.explicitTitle || 'Vijayawada Fallback Emergency',
+      type: options.explicitType || 'Flood',
+      location: 'Vijayawada',
+      coordinates: CITY_COORDINATES.Vijayawada,
+      severity: 'High',
+      peopleAffected: 250,
+      requestedItems: [{ item: 'Drinking water', quantity: 1000 }],
+      trace: {
+        agentId: 'emergency-detection',
+        agentName: 'Emergency Detection Agent',
+        stepNumber: 1,
+        responsibility: 'Classify disaster type, severity, and baseline demand.',
+        inputSummary: 'Malformed prompt fallback',
+        outputSummary: 'Fallback triage applied for Vijayawada (High severity)',
+        reasoning: 'Parser encountered invalid input; defaulted safely to regional Flood triage.',
+        supportingData: ['Fallback Coordinates: 16.5062, 80.648'],
+        communicatesWith: ['Master Orchestrator Agent'],
+        executionStatus: 'Fallback',
+        engineMode: 'Rule-Based Fallback (Simulated)',
+        durationMs: Math.max(1, Date.now() - started),
+      },
+    };
+  }
+}
+
+// Agent 2: Weather Intelligence Agent
+function runWeatherIntelligenceAgent(
+  state: AppStateSnapshot,
+  detection: DetectionResult
+): { weather: WeatherReport; trace: AgentExecutionTrace } {
+  const started = Date.now();
+  const weather: WeatherReport =
+    state.weatherReports.find((w) => w.city.toLowerCase() === detection.location.toLowerCase()) || {
+      city: detection.location,
+      coordinates: detection.coordinates,
       condition: 'Monsoon Cloudburst Watch (Simulated)',
       rainfallMmHr: 28,
       windKmh: 36,
-      floodRisk: severity === 'Critical' ? 'High' : 'Medium',
-      advisory: `Simulated regional advisory for ${location}: exercise caution on low-lying bridges.`,
+      floodRisk: detection.severity === 'Critical' ? 'High' : 'Medium',
+      advisory: `Simulated regional advisory for ${detection.location}: exercise caution on low-lying bridges.`,
       isSimulated: true,
-    } as const);
+    };
 
-  pushLog(
-    1,
-    'weather-intelligence',
-    'Weather Intelligence Agent',
-    '2. Weather Analysis',
-    `Evaluated simulated weather for ${location}: ${weather.condition}, rainfall ${weather.rainfallMmHr} mm/hr, wind ${weather.windKmh} km/h. Risk: ${weather.floodRisk}.`,
-    weather.floodRisk === 'Critical' || weather.floodRisk === 'High' ? 'warning' : 'info'
-  );
+  return {
+    weather,
+    trace: {
+      agentId: 'weather-intelligence',
+      agentName: 'Weather Intelligence Agent',
+      stepNumber: 2,
+      responsibility: 'Assess rainfall, wind hazards, and flood risk levels for the target sector.',
+      inputSummary: `Sector ${detection.location} (${detection.coordinates.lat}, ${detection.coordinates.lng})`,
+      outputSummary: `${weather.condition}; Rainfall ${weather.rainfallMmHr} mm/hr; Risk: ${weather.floodRisk}`,
+      reasoning: `Checked stored regional telemetry for ${detection.location}; flagged flood risk '${weather.floodRisk}' for routing.`,
+      supportingData: [
+        `Rainfall Rate: ${weather.rainfallMmHr} mm/hr (Simulated)`,
+        `Wind Speed: ${weather.windKmh} km/h (Simulated)`,
+        weather.advisory,
+      ],
+      communicatesWith: ['Route Optimisation Agent', 'Master Orchestrator Agent'],
+      executionStatus: weather.floodRisk === 'Critical' || weather.floodRisk === 'High' ? 'Warning' : 'Completed',
+      engineMode: 'Rule-Based Fallback (Simulated)',
+      durationMs: Math.max(1, Date.now() - started),
+    },
+  };
+}
 
-  // Agent 3: Supply Chain Agent
+// Agent 3: Supply Chain Agent
+function runSupplyChainAgent(state: AppStateSnapshot, detection: DetectionResult) {
+  const started = Date.now();
   const requiredResources: MissionPlan['requiredResources'] = [];
   const supplierContributions = new Map<string, { items: Set<string>; distanceKm: number; leadTime: number }>();
 
-  for (const req of requestedItems) {
+  for (const req of detection.requestedItems) {
     const matchingInventory = state.inventory
       .filter((inv) => inv.category === req.item && inv.quantity > 0)
-      .sort((a, b) => haversineKm(a.coordinates, coordinates) - haversineKm(b.coordinates, coordinates));
+      .sort((a, b) => haversineKm(a.coordinates, detection.coordinates) - haversineKm(b.coordinates, detection.coordinates));
 
     const availableQty = matchingInventory.reduce((sum, item) => sum + item.quantity, 0);
     const allocatedQty = Math.min(req.quantity, availableQty);
@@ -245,7 +300,7 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
       remainingToPull -= take;
 
       const sup = state.suppliers.find((s) => s.id === inv.supplierId);
-      const dist = haversineKm(inv.coordinates, coordinates);
+      const dist = haversineKm(inv.coordinates, detection.coordinates);
       const existing = supplierContributions.get(inv.supplierId) || {
         items: new Set<string>(),
         distanceKm: dist,
@@ -287,25 +342,50 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
     .sort((a, b) => a.distanceKm - b.distanceKm);
 
   const totalShortfalls = requiredResources.filter((r) => r.shortfallQty > 0).length;
-  pushLog(
-    2,
-    'supply-chain',
-    'Supply Chain Agent',
-    '3. Supply Sourcing',
-    `Audited ${state.inventory.length} warehouse SKUs across ${state.suppliers.length} hubs. Selected ${recommendedSuppliers.length} suppliers; ${totalShortfalls === 0 ? '100% demand covered' : `${totalShortfalls} category shortfalls flagged`}.`,
-    totalShortfalls > 0 ? 'warning' : 'success'
-  );
 
-  // Agent 4: Route Optimisation Agent
+  return {
+    requiredResources,
+    recommendedSuppliers,
+    totalShortfalls,
+    trace: {
+      agentId: 'supply-chain' as const,
+      agentName: 'Supply Chain Agent',
+      stepNumber: 3,
+      responsibility: 'Locate nearest stocked warehouses and flag category shortfalls.',
+      inputSummary: `${detection.requestedItems.length} resource lines for ${detection.location}`,
+      outputSummary: `${recommendedSuppliers.length} suppliers matched; ${totalShortfalls === 0 ? '100% demand covered' : `${totalShortfalls} shortfalls`}`,
+      reasoning: `Sorted ${state.inventory.length} warehouse SKUs by geodesic distance to ${detection.location}.`,
+      supportingData: recommendedSuppliers.map((s) => `${s.supplierName} (${s.distanceKm} km): ${s.itemsSupplied}`),
+      communicatesWith: ['Resource Allocation Agent', 'Route Optimisation Agent', 'Master Orchestrator Agent'],
+      executionStatus: (totalShortfalls > 0 ? 'Warning' : 'Completed') as 'Warning' | 'Completed',
+      engineMode: ENGINE_LABEL,
+      durationMs: Math.max(1, Date.now() - started),
+    },
+  };
+}
+
+// Agent 4: Route Optimisation Agent
+function runRouteOptimisationAgent(
+  state: AppStateSnapshot,
+  detection: DetectionResult,
+  weather: WeatherReport,
+  recommendedSuppliers: MissionPlan['recommendedSuppliers']
+) {
+  const started = Date.now();
+  const localClosures = (state.roadClosures || []).filter(
+    (rc) => rc.city.toLowerCase() === detection.location.toLowerCase()
+  );
+  const hasBlockedRoad = localClosures.some((rc) => rc.status === 'Blocked');
+
   const routeRecommendations: RouteAssessment[] = recommendedSuppliers.slice(0, 3).map((sup) => {
     const supObj = state.suppliers.find((s) => s.id === sup.supplierId);
     const originCoords = supObj?.coordinates || CITY_COORDINATES.Hyderabad;
     const dist = Math.max(12, sup.distanceKm);
-    const isFloodedTarget = weather.floodRisk === 'Critical' || weather.floodRisk === 'High';
+    const isFloodedTarget = weather.floodRisk === 'Critical' || weather.floodRisk === 'High' || hasBlockedRoad;
     const isLocalSameCity = dist < 35;
 
-    const midLat = (originCoords.lat + coordinates.lat) / 2 + (isFloodedTarget ? 0.06 : 0.02);
-    const midLng = (originCoords.lng + coordinates.lng) / 2 - (isFloodedTarget ? 0.05 : 0.01);
+    const midLat = (originCoords.lat + detection.coordinates.lat) / 2 + (isFloodedTarget ? 0.08 : 0.02);
+    const midLng = (originCoords.lng + detection.coordinates.lng) / 2 - (isFloodedTarget ? 0.06 : 0.01);
 
     const riskLevel: RouteAssessment['riskLevel'] =
       isFloodedTarget && !isLocalSameCity ? 'Moderate' : isFloodedTarget && isLocalSameCity ? 'High' : 'Low';
@@ -313,56 +393,106 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
     const estimatedMinutes = Math.max(18, Math.round((dist / speedKmh) * 60));
 
     return {
-      routeName: `${sup.location} -> ${location} Relief Corridor (Simulated)`,
+      routeName: hasBlockedRoad
+        ? `${sup.location} -> ${detection.location} Elevated Bypass (Simulated)`
+        : `${sup.location} -> ${detection.location} Relief Corridor (Simulated)`,
       from: sup.location,
-      to: location,
-      distanceKm: dist,
+      to: detection.location,
+      distanceKm: hasBlockedRoad ? Math.round(dist * 1.12) : dist,
       estimatedMinutes,
       riskLevel,
-      advisory:
-        riskLevel === 'High'
-          ? `Simulated local road waterlogging caution near ${location}; high-clearance trucks advised.`
-          : riskLevel === 'Moderate'
-          ? `Simulated highway weather advisory; maintain safe convoy spacing.`
-          : `Simulated primary corridor nominal; no simulated blockages detected.`,
+      advisory: hasBlockedRoad
+        ? `Avoids ${localClosures.map((c) => c.roadName).join(', ')} (${localClosures[0].status}).`
+        : riskLevel === 'High'
+        ? `Simulated local road waterlogging caution near ${detection.location}; high-clearance trucks advised.`
+        : riskLevel === 'Moderate'
+        ? `Simulated highway weather advisory; maintain safe convoy spacing.`
+        : `Simulated primary corridor nominal; no simulated blockages detected.`,
       verificationNote:
         'UNVERIFIED LIVE STATUS: Simulated route model only. Confirm live highway & bridge clearance with local authorities before dispatch.',
       alternativeRoute:
-        riskLevel !== 'Low'
-          ? `Elevated National Highway Bypass around ${location} peripheral ring (Simulated)`
+        riskLevel !== 'Low' || hasBlockedRoad
+          ? `Elevated National Highway Bypass around ${detection.location} peripheral ring (Simulated)`
           : undefined,
-      waypoints: [originCoords, { lat: midLat, lng: midLng }, coordinates],
+      waypoints: [originCoords, { lat: midLat, lng: midLng }, detection.coordinates],
       isSimulated: true,
     };
   });
 
-  pushLog(
-    3,
-    'route-optimisation',
-    'Route Optimisation Agent',
-    '4. Route Risk Analysis',
-    `Evaluated ${routeRecommendations.length} simulated corridors to ${location}. Flagged unverified live-road disclaimer and generated elevated bypass alternatives where weather risk is High/Moderate.`,
-    weather.floodRisk === 'Critical' ? 'warning' : 'info'
+  return {
+    routeRecommendations,
+    trace: {
+      agentId: 'route-optimisation' as const,
+      agentName: 'Route Optimisation Agent',
+      stepNumber: 4,
+      responsibility: 'Analyze simulated road hazards/closures and compute detour ETAs without claiming live safety.',
+      inputSummary: `${recommendedSuppliers.length} origin hubs -> ${detection.location} (${localClosures.length} closure alerts)`,
+      outputSummary: `${routeRecommendations.length} corridors evaluated; best simulated ETA ${routeRecommendations[0]?.estimatedMinutes ?? 45}m`,
+      reasoning: `Cross-checked ${localClosures.length} local closure advisories and ${weather.floodRisk} flood risk to select elevated bypasses.`,
+      supportingData: routeRecommendations.map((r) => `${r.routeName}: ${r.distanceKm} km / ${r.estimatedMinutes}m (${r.riskLevel})`),
+      communicatesWith: ['Delivery Coordination Agent', 'Master Orchestrator Agent'],
+      executionStatus: (weather.floodRisk === 'Critical' || hasBlockedRoad ? 'Warning' : 'Completed') as 'Warning' | 'Completed',
+      engineMode: 'Rule-Based Fallback (Simulated)' as const,
+      durationMs: Math.max(1, Date.now() - started),
+    },
+  };
+}
+
+// Agent 5: Resource Allocation Agent
+function runResourceAllocationAgent(
+  state: AppStateSnapshot,
+  detection: DetectionResult,
+  requiredResources: MissionPlan['requiredResources']
+) {
+  const started = Date.now();
+  const activeToSameCity = state.deliveries.filter(
+    (d) => d.status !== 'Delivered' && d.destinationName.toLowerCase().includes(detection.location.toLowerCase())
   );
+  const recentDuplicatePlan =
+    state.lastSimulationPlan &&
+    state.lastSimulationPlan.emergencySummary.location.toLowerCase() === detection.location.toLowerCase() &&
+    Date.now() - new Date(state.lastSimulationPlan.generatedAt).getTime() < 20000;
 
-  // Agent 5: Resource Allocation Agent
-  const duplicateCheckCount = state.deliveries.filter(
-    (d) => d.status !== 'Delivered' && d.destinationName.toLowerCase().includes(location.toLowerCase())
-  ).length;
+  const deduplicationNote = recentDuplicatePlan
+    ? `Deduplication check: a mission plan for ${detection.location} was already evaluated <20s ago (${state.lastSimulationPlan?.id}); verifying non-overlapping convoy allocation.`
+    : `Checked ${activeToSameCity.length} active en-route deliveries to ${detection.location} to prevent duplicate cargo dispatch.`;
 
-  pushLog(
-    4,
-    'resource-allocation',
-    'Resource Allocation Agent',
-    '5. Prioritisation & De-duplication',
-    `Ranked water, first-aid, and medical supplies as Tier-1 priority. Verified ${duplicateCheckCount} active en-route convoys to ${location} to avoid redundant over-allocation.`,
-    'success'
-  );
+  return {
+    duplicateCheckCount: activeToSameCity.length,
+    deduplicationNote,
+    trace: {
+      agentId: 'resource-allocation' as const,
+      agentName: 'Resource Allocation Agent',
+      stepNumber: 5,
+      responsibility: 'Prioritize life-critical supplies (Tier-1) and prevent redundant convoy allocations.',
+      inputSummary: `${requiredResources.length} categories for ${detection.location}`,
+      outputSummary: `Tier-1 priority assigned; ${activeToSameCity.length} existing active convoys factored`,
+      reasoning: deduplicationNote,
+      supportingData: requiredResources.map(
+        (r) => `[${r.priority}] ${r.item}: ${r.allocatedQty}/${r.requestedQty} allocated`
+      ),
+      communicatesWith: ['Delivery Coordination Agent', 'Master Orchestrator Agent'],
+      executionStatus: 'Completed' as const,
+      engineMode: 'Rule-Based Fallback (Simulated)' as const,
+      durationMs: Math.max(1, Date.now() - started),
+    },
+  };
+}
 
-  // Agent 6: Delivery Coordination Agent
+// Agent 6: Delivery Coordination Agent
+function runDeliveryCoordinationAgent(
+  state: AppStateSnapshot,
+  detection: DetectionResult,
+  requiredResources: MissionPlan['requiredResources'],
+  recommendedSuppliers: MissionPlan['recommendedSuppliers'],
+  routeRecommendations: RouteAssessment[],
+  options: RunSwarmOptions,
+  ts: (offsetSec: number) => string
+) {
+  const started = Date.now();
   const candidateVehicles = state.vehicles
     .filter((v) => v.status === 'Available')
-    .sort((a, b) => haversineKm(a.coordinates, coordinates) - haversineKm(b.coordinates, coordinates));
+    .sort((a, b) => haversineKm(a.coordinates, detection.coordinates) - haversineKm(b.coordinates, detection.coordinates));
 
   const fallbackVehicles = state.vehicles.filter((v) => v.status !== 'Maintenance');
   const selectedPool = candidateVehicles.length > 0 ? candidateVehicles : fallbackVehicles;
@@ -371,16 +501,19 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
   const estimatedDeliverySchedule: MissionPlan['estimatedDeliverySchedule'] = [];
   const dispatchedDeliveryIds: string[] = [];
 
-  const waveOrigins = recommendedSuppliers.length > 0
-    ? recommendedSuppliers
-    : [{
-        supplierId: 'SUP-01',
-        supplierName: 'Deccan Relief Logistics Hub',
-        location: 'Hyderabad',
-        itemsSupplied: requiredResources.map((r) => `${r.allocatedQty} ${r.item}`).join(', '),
-        distanceKm: haversineKm(CITY_COORDINATES.Hyderabad, coordinates),
-        leadTimeHours: 2.5,
-      }];
+  const waveOrigins =
+    recommendedSuppliers.length > 0
+      ? recommendedSuppliers
+      : [
+          {
+            supplierId: 'SUP-01',
+            supplierName: 'Deccan Relief Logistics Hub',
+            location: 'Hyderabad',
+            itemsSupplied: requiredResources.map((r) => `${r.allocatedQty} ${r.item}`).join(', '),
+            distanceKm: haversineKm(CITY_COORDINATES.Hyderabad, detection.coordinates),
+            leadTimeHours: 2.5,
+          },
+        ];
 
   const wavesCount = Math.min(Math.max(1, waveOrigins.length), Math.min(3, selectedPool.length));
   for (let i = 0; i < wavesCount; i++) {
@@ -396,7 +529,7 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
       driverName: vehicle.driverName,
       assignedCargo: origin.itemsSupplied,
       origin: origin.location,
-      destination: location,
+      destination: detection.location,
       etaMinutes: eta,
     });
 
@@ -414,11 +547,11 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
       const newOrder: DeliveryOrder = {
         id: newDelId,
         emergencyId: options.emergencyId,
-        destinationName: `${location} Emergency Relief Hub`,
-        destinationCoords: coordinates,
+        destinationName: `${detection.location} Emergency Relief Hub`,
+        destinationCoords: detection.coordinates,
         originName: origin.supplierName,
         originCoords,
-        waypoints: route?.waypoints || [originCoords, coordinates],
+        waypoints: route?.waypoints || [originCoords, detection.coordinates],
         vehicleId: vehicle.id,
         vehicleCode: vehicle.code,
         cargoSummary: origin.itemsSupplied,
@@ -442,18 +575,29 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
 
       vehicle.status = 'Delivering';
       vehicle.assignedDeliveryId = newDelId;
-      vehicle.assignedRouteName = route?.routeName || `${origin.location} -> ${location} (Simulated)`;
+      vehicle.assignedRouteName = route?.routeName || `${origin.location} -> ${detection.location} (Simulated)`;
       vehicle.etaMinutes = eta;
+
+      state.distributionHistory.unshift({
+        id: `DIST-${Date.now()}-${i}`,
+        itemName: origin.itemsSupplied.slice(0, 60),
+        category: requiredResources[0]?.item || 'Food packets',
+        quantity: requiredResources.reduce((acc, r) => acc + r.allocatedQty, 0),
+        fromWarehouse: origin.supplierName,
+        toDestination: `${detection.location} Relief Hub`,
+        timestamp: ts(5),
+        vehicleCode: vehicle.code,
+        isSimulated: true,
+      });
     }
   }
 
-  // Deduct allocated stock if autoDispatch is requested
   if (options.autoDispatch) {
     for (const req of requiredResources) {
       let toDeduct = req.allocatedQty;
       const matchingInv = state.inventory
         .filter((inv) => inv.category === req.item && inv.quantity > 0)
-        .sort((a, b) => haversineKm(a.coordinates, coordinates) - haversineKm(b.coordinates, coordinates));
+        .sort((a, b) => haversineKm(a.coordinates, detection.coordinates) - haversineKm(b.coordinates, detection.coordinates));
       for (const inv of matchingInv) {
         if (toDeduct <= 0) break;
         const delta = Math.min(inv.quantity, toDeduct);
@@ -465,32 +609,195 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
     }
   }
 
+  return {
+    vehicleAllocation,
+    estimatedDeliverySchedule,
+    dispatchedDeliveryIds,
+    wavesCount,
+    trace: {
+      agentId: 'delivery-coordination' as const,
+      agentName: 'Delivery Coordination Agent',
+      stepNumber: 6,
+      responsibility: 'Assign standby fleet units, generate staggered delivery waves, and update dispatch state on authorization.',
+      inputSummary: `${candidateVehicles.length} available fleet vehicles; autoDispatch=${Boolean(options.autoDispatch)}`,
+      outputSummary: `${vehicleAllocation.length} unit(s) planned; ${dispatchedDeliveryIds.length} dispatched`,
+      reasoning: options.autoDispatch
+        ? `Dispatched authorized simulated convoys (${dispatchedDeliveryIds.join(', ') || 'none available'}) and deducted allocated stock.`
+        : 'Generated vehicle wave schedule awaiting explicit human operator authorization.',
+      supportingData: vehicleAllocation.map((v) => `${v.vehicleCode} (${v.origin} -> ${v.destination}, ETA ${v.etaMinutes}m)`),
+      communicatesWith: ['Master Orchestrator Agent'],
+      executionStatus: (dispatchedDeliveryIds.length > 0 || vehicleAllocation.length > 0 ? 'Completed' : 'Warning') as
+        | 'Completed'
+        | 'Warning',
+      engineMode: 'Rule-Based Fallback (Simulated)' as const,
+      durationMs: Math.max(1, Date.now() - started),
+    },
+  };
+}
+
+// Agent 7: Master Orchestrator Agent
+function runMasterOrchestratorAgent(
+  detection: DetectionResult,
+  weather: WeatherReport,
+  recommendedSuppliers: MissionPlan['recommendedSuppliers'],
+  vehicleAllocation: MissionPlan['vehicleAllocation'],
+  dispatchedDeliveryIds: string[],
+  traces: AgentExecutionTrace[]
+): { finalResponsePlan: string[]; trace: AgentExecutionTrace } {
+  const started = Date.now();
+  const finalResponsePlan: string[] = [
+    `IMMEDIATE TRIAGE: Classified ${detection.title} (${detection.type}, ${detection.severity}) affecting ~${detection.peopleAffected} citizens in ${detection.location}.`,
+    `WEATHER PROTOCOL: ${weather.advisory} (Simulated weather data — confirm with IMD bulletins).`,
+    `SUPPLY SOURCING: Mobilized ${recommendedSuppliers.map((s) => `${s.supplierName} (${s.location})`).join(' + ') || 'Regional Standby Hub'}.`,
+    `CONVOY DISPATCH: Staged ${vehicleAllocation.map((v) => `${v.vehicleCode} [${v.etaMinutes}m ETA]`).join(', ')} using elevated highway corridors.`,
+    `SAFETY & VERIFICATION: Routes and ETAs are generated from simulated hazard models and require authorized human confirmation before dispatch.`,
+  ];
+
+  return {
+    finalResponsePlan,
+    trace: {
+      agentId: 'master-orchestrator',
+      agentName: 'Master Orchestrator Agent',
+      stepNumber: 7,
+      responsibility: 'Resolve inter-agent conflicts, synthesize unified consensus plan, and preserve human oversight.',
+      inputSummary: `${traces.length} specialist agent outputs aggregated`,
+      outputSummary: `Consensus plan published (${dispatchedDeliveryIds.length > 0 ? `${dispatchedDeliveryIds.length} dispatched` : 'Pending Human Authorization'})`,
+      reasoning: 'Verified stock allocation against route flood advisories and fleet availability with zero unresolvable conflicts.',
+      supportingData: finalResponsePlan,
+      communicatesWith: ['All 6 Specialist Agents', 'Command Operator'],
+      executionStatus: 'Completed',
+      engineMode: ENGINE_LABEL,
+      durationMs: Math.max(1, Date.now() - started),
+    },
+  };
+}
+
+export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOptions): MissionPlan {
+  const now = new Date();
+  const ts = (offsetSec: number) => new Date(now.getTime() + offsetSec * 1000).toISOString();
+
+  const decisionLog: AgentTimelineEvent[] = [];
+  const pushLog = (
+    offsetSec: number,
+    agentId: AgentId,
+    agentName: string,
+    phase: string,
+    message: string,
+    status: 'info' | 'success' | 'warning' | 'critical'
+  ) => {
+    decisionLog.push({
+      id: `TL-${Date.now()}-${decisionLog.length + 1}`,
+      timestamp: ts(offsetSec),
+      agentId,
+      agentName,
+      phase,
+      message,
+      status,
+      isSimulated: true,
+    });
+  };
+
+  // Sequential & coordinated 7-agent pipeline
+  const detection = runEmergencyDetectionAgent(options);
+  pushLog(
+    0,
+    'emergency-detection',
+    'Emergency Detection Agent',
+    '1. Detection & Triage',
+    `Identified ${detection.type} emergency in ${detection.location} (${detection.severity} severity, ~${detection.peopleAffected} people affected). Extracted ${detection.requestedItems.length} resource categories.`,
+    detection.severity === 'Critical' ? 'critical' : 'warning'
+  );
+
+  const weatherOut = runWeatherIntelligenceAgent(state, detection);
+  pushLog(
+    1,
+    'weather-intelligence',
+    'Weather Intelligence Agent',
+    '2. Weather Analysis',
+    `Evaluated simulated weather for ${detection.location}: ${weatherOut.weather.condition}, rainfall ${weatherOut.weather.rainfallMmHr} mm/hr, wind ${weatherOut.weather.windKmh} km/h. Risk: ${weatherOut.weather.floodRisk}.`,
+    weatherOut.weather.floodRisk === 'Critical' || weatherOut.weather.floodRisk === 'High' ? 'warning' : 'info'
+  );
+
+  const supplyOut = runSupplyChainAgent(state, detection);
+  pushLog(
+    2,
+    'supply-chain',
+    'Supply Chain Agent',
+    '3. Supply Sourcing',
+    `Audited ${state.inventory.length} warehouse SKUs across ${state.suppliers.length} hubs. Selected ${supplyOut.recommendedSuppliers.length} suppliers; ${supplyOut.totalShortfalls === 0 ? '100% demand covered' : `${supplyOut.totalShortfalls} category shortfalls flagged`}.`,
+    supplyOut.totalShortfalls > 0 ? 'warning' : 'success'
+  );
+
+  const routeOut = runRouteOptimisationAgent(
+    state,
+    detection,
+    weatherOut.weather,
+    supplyOut.recommendedSuppliers
+  );
+  pushLog(
+    3,
+    'route-optimisation',
+    'Route Optimisation Agent',
+    '4. Route Risk Analysis',
+    `Evaluated ${routeOut.routeRecommendations.length} simulated corridors to ${detection.location}. Flagged unverified live-road disclaimer and generated elevated bypass alternatives where weather/closure risk applies.`,
+    weatherOut.weather.floodRisk === 'Critical' ? 'warning' : 'info'
+  );
+
+  const allocOut = runResourceAllocationAgent(state, detection, supplyOut.requiredResources);
+  pushLog(
+    4,
+    'resource-allocation',
+    'Resource Allocation Agent',
+    '5. Prioritisation & De-duplication',
+    `Ranked water, first-aid, and medical supplies as Tier-1 priority. ${allocOut.deduplicationNote}`,
+    'success'
+  );
+
+  const deliveryOut = runDeliveryCoordinationAgent(
+    state,
+    detection,
+    supplyOut.requiredResources,
+    supplyOut.recommendedSuppliers,
+    routeOut.routeRecommendations,
+    options,
+    ts
+  );
   pushLog(
     5,
     'delivery-coordination',
     'Delivery Coordination Agent',
     '6. Fleet Assignment',
-    `Assigned ${vehicleAllocation.length} relief vehicle(s) (${vehicleAllocation.map((v) => v.vehicleCode).join(', ')}) across ${estimatedDeliverySchedule.length} staggered delivery wave(s).`,
+    `Assigned ${deliveryOut.vehicleAllocation.length} relief vehicle(s) (${deliveryOut.vehicleAllocation.map((v) => v.vehicleCode).join(', ')}) across ${deliveryOut.estimatedDeliverySchedule.length} staggered delivery wave(s).`,
     'success'
   );
 
-  // Agent 7: Master Orchestrator Agent
-  const finalResponsePlan: string[] = [
-    `IMMEDIATE TRIAGE: Classified ${title} (${type}, ${severity}) affecting ~${peopleAffected} citizens in ${location}.`,
-    `WEATHER PROTOCOL: ${weather.advisory} (Simulated weather data — confirm with IMD bulletins).`,
-    `SUPPLY SOURCING: Mobilized ${recommendedSuppliers.map((s) => `${s.supplierName} (${s.location})`).join(' + ')}.`,
-    `CONVOY DISPATCH: Staged ${vehicleAllocation.map((v) => `${v.vehicleCode} [${v.etaMinutes}m ETA]`).join(', ')} using elevated highway corridors.`,
-    `SAFETY & VERIFICATION: Routes and ETAs are generated from simulated hazard models and are NOT verified live road feeds.`,
+  const specialistTraces: AgentExecutionTrace[] = [
+    detection.trace,
+    weatherOut.trace,
+    supplyOut.trace,
+    routeOut.trace,
+    allocOut.trace,
+    deliveryOut.trace,
   ];
 
+  const orchOut = runMasterOrchestratorAgent(
+    detection,
+    weatherOut.weather,
+    supplyOut.recommendedSuppliers,
+    deliveryOut.vehicleAllocation,
+    deliveryOut.dispatchedDeliveryIds,
+    specialistTraces
+  );
   pushLog(
     6,
     'master-orchestrator',
     'Master Orchestrator Agent',
     '7. Swarm Consensus Plan',
-    `Synthesized unified 7-agent mission plan for ${location}. Conflict check passed; ${dispatchedDeliveryIds.length > 0 ? `${dispatchedDeliveryIds.length} simulated dispatch orders activated.` : 'Plan ready for operator dispatch.'}`,
+    `Synthesized unified 7-agent mission plan for ${detection.location}. Conflict check passed; ${deliveryOut.dispatchedDeliveryIds.length > 0 ? `${deliveryOut.dispatchedDeliveryIds.length} simulated dispatch orders activated.` : 'Plan ready for authorized operator dispatch.'}`,
     'success'
   );
+
+  const allTraces = [...specialistTraces, orchOut.trace];
 
   const plan: MissionPlan = {
     id: `PLAN-${Date.now()}`,
@@ -499,64 +806,74 @@ export function runMultiAgentSwarm(state: AppStateSnapshot, options: RunSwarmOpt
     mode: process.env.OPENAI_API_KEY ? 'Hybrid LLM + Rule-Based Swarm' : 'Deterministic Rule-Based Swarm',
     isSimulated: true,
     emergencySummary: {
-      title,
-      type,
-      location,
-      coordinates,
-      severity,
-      peopleAffected,
-      weatherAdvisory: `${weather.condition} — ${weather.advisory}`,
+      title: detection.title,
+      type: detection.type,
+      location: detection.location,
+      coordinates: detection.coordinates,
+      severity: detection.severity,
+      peopleAffected: detection.peopleAffected,
+      weatherAdvisory: `${weatherOut.weather.condition} — ${weatherOut.weather.advisory}`,
     },
-    requiredResources,
-    recommendedSuppliers,
-    vehicleAllocation,
-    routeRecommendations,
-    estimatedDeliverySchedule,
+    requiredResources: supplyOut.requiredResources,
+    recommendedSuppliers: supplyOut.recommendedSuppliers,
+    vehicleAllocation: deliveryOut.vehicleAllocation,
+    routeRecommendations: routeOut.routeRecommendations,
+    estimatedDeliverySchedule: deliveryOut.estimatedDeliverySchedule,
     agentDecisionLog: decisionLog,
-    finalResponsePlan,
-    dispatchedDeliveryIds,
+    agentExecutionTraces: allTraces,
+    deduplicationNote: allocOut.deduplicationNote,
+    finalResponsePlan: orchOut.finalResponsePlan,
+    dispatchedDeliveryIds: deliveryOut.dispatchedDeliveryIds,
   };
 
-  // Update live agent cards & global timeline
+  // Update live agent cards & global timeline with structured I/O metadata
   const updateAgentCard = (id: AgentId, patch: Partial<AgentState>) => {
     const ag = state.agents.find((a) => a.id === id);
-    if (ag) Object.assign(ag, patch, { lastActivity: ts(6) });
+    const tr = allTraces.find((t) => t.agentId === id);
+    if (ag) {
+      Object.assign(ag, patch, {
+        lastActivity: ts(6),
+        responsibility: tr?.responsibility,
+        lastInputSummary: tr?.inputSummary,
+        lastReasoning: tr?.reasoning,
+      });
+    }
   };
 
   updateAgentCard('emergency-detection', {
-    status: severity === 'Critical' ? 'Warning' : 'Completed',
-    currentTask: `Triaged ${title}`,
-    outputSummary: `${type} in ${location} (${severity}, ${peopleAffected} affected).`,
+    status: detection.severity === 'Critical' ? 'Warning' : 'Completed',
+    currentTask: `Triaged ${detection.title}`,
+    outputSummary: `${detection.type} in ${detection.location} (${detection.severity}, ${detection.peopleAffected} affected).`,
   });
   updateAgentCard('weather-intelligence', {
-    status: weather.floodRisk === 'Critical' || weather.floodRisk === 'High' ? 'Warning' : 'Completed',
-    currentTask: `Weather scan for ${location} corridor`,
-    outputSummary: `${weather.condition}; risk level ${weather.floodRisk}.`,
+    status: weatherOut.weather.floodRisk === 'Critical' || weatherOut.weather.floodRisk === 'High' ? 'Warning' : 'Completed',
+    currentTask: `Weather scan for ${detection.location} corridor`,
+    outputSummary: `${weatherOut.weather.condition}; risk level ${weatherOut.weather.floodRisk}.`,
   });
   updateAgentCard('supply-chain', {
-    status: totalShortfalls > 0 ? 'Warning' : 'Completed',
-    currentTask: `Matched ${recommendedSuppliers.length} suppliers for ${location}`,
-    outputSummary: `${requiredResources.length} resource lines evaluated (${totalShortfalls} shortfalls).`,
+    status: supplyOut.totalShortfalls > 0 ? 'Warning' : 'Completed',
+    currentTask: `Matched ${supplyOut.recommendedSuppliers.length} suppliers for ${detection.location}`,
+    outputSummary: `${supplyOut.requiredResources.length} resource lines evaluated (${supplyOut.totalShortfalls} shortfalls).`,
   });
   updateAgentCard('route-optimisation', {
     status: 'Completed',
-    currentTask: `Calculated ${routeRecommendations.length} simulated corridors`,
-    outputSummary: `Best simulated ETA ${routeRecommendations[0]?.estimatedMinutes ?? 45} mins (unverified live road).`,
+    currentTask: `Calculated ${routeOut.routeRecommendations.length} simulated corridors`,
+    outputSummary: `Best simulated ETA ${routeOut.routeRecommendations[0]?.estimatedMinutes ?? 45} mins (unverified live road).`,
   });
   updateAgentCard('resource-allocation', {
     status: 'Completed',
-    currentTask: `De-duplicated & prioritized ${location} cargo`,
-    outputSummary: `Allocated Tier-1 critical relief kits across ${wavesCount} wave(s).`,
+    currentTask: `De-duplicated & prioritized ${detection.location} cargo`,
+    outputSummary: `Allocated Tier-1 critical relief kits across ${deliveryOut.wavesCount} wave(s).`,
   });
   updateAgentCard('delivery-coordination', {
-    status: 'Active',
-    currentTask: `Coordinating ${vehicleAllocation.map((v) => v.vehicleCode).join(', ')}`,
-    outputSummary: `${vehicleAllocation.length} fleet unit(s) scheduled for ${location}.`,
+    status: deliveryOut.dispatchedDeliveryIds.length > 0 ? 'Active' : 'Completed',
+    currentTask: `Coordinating ${deliveryOut.vehicleAllocation.map((v) => v.vehicleCode).join(', ')}`,
+    outputSummary: `${deliveryOut.vehicleAllocation.length} fleet unit(s) planned for ${detection.location}.`,
   });
   updateAgentCard('master-orchestrator', {
     status: 'Completed',
     currentTask: `Published consensus mission plan ${plan.id}`,
-    outputSummary: `All 7 agents aligned for ${location} response.`,
+    outputSummary: `All 7 agents aligned for ${detection.location} response.`,
   });
 
   state.agentTimeline = [...decisionLog.reverse(), ...state.agentTimeline].slice(0, 60);

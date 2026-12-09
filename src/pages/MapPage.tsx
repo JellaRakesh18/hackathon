@@ -2,15 +2,18 @@ import React, { useState } from 'react';
 import {
   ArrowLeft,
   Compass,
+  Filter,
   Layers,
   MapPin,
   Navigation,
   PanelRightClose,
   PanelRightOpen,
+  RefreshCw,
+  Search,
   ShieldAlert,
   Truck,
 } from 'lucide-react';
-import { MapMode } from '../../shared/types';
+import { EmergencyStatus, EmergencyType, MapMode } from '../../shared/types';
 import { useApp } from '../context/AppContext';
 import {
   CommandMap,
@@ -30,13 +33,17 @@ const INDIA_SECTORS = [
 ];
 
 export const MapPage: React.FC = () => {
-  const { state, setActivePage } = useApp();
+  const { state, setActivePage, refreshState, pushToast } = useApp();
   const [focusCoords, setFocusCoords] = useState<{ lat: number; lng: number; zoom?: number } | null>(
     null
   );
   const [mapMode, setMapMode] = useState<MapMode>('hybrid');
   const [showInspector, setShowInspector] = useState(true);
   const [selectedEntity, setSelectedEntity] = useState<SelectedMapEntity | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState<EmergencyType | 'All'>('All');
+  const [statusFilter, setStatusFilter] = useState<EmergencyStatus | 'All'>('All');
+  const [entitySearch, setEntitySearch] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   const [layers, setLayers] = useState<Record<GisLayerKey, boolean>>({
     emergencies: true,
@@ -59,7 +66,48 @@ export const MapPage: React.FC = () => {
     setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const activeEmergencies = state.emergencies.filter((e) => e.status !== 'Resolved').length;
+  const filteredEmergencies = state.emergencies.filter((em) => {
+    const matchCat = categoryFilter === 'All' || em.type === categoryFilter;
+    const matchStatus = statusFilter === 'All' || em.status === statusFilter;
+    const q = entitySearch.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      em.title.toLowerCase().includes(q) ||
+      em.location.toLowerCase().includes(q) ||
+      em.id.toLowerCase().includes(q);
+    return matchCat && matchStatus && matchSearch;
+  });
+
+  const filteredVehicles = state.vehicles.filter((v) => {
+    const q = entitySearch.trim().toLowerCase();
+    return (
+      !q ||
+      v.code.toLowerCase().includes(q) ||
+      v.currentLocation.toLowerCase().includes(q) ||
+      v.driverName.toLowerCase().includes(q)
+    );
+  });
+
+  const filteredMapState = {
+    ...state,
+    emergencies: filteredEmergencies,
+  };
+
+  const handleRefreshMap = async () => {
+    setRefreshing(true);
+    try {
+      await refreshState();
+      pushToast({
+        title: 'GIS Telemetry Refreshed',
+        message: 'Reloaded incidents, vehicles, facilities, and route state from backend.',
+        tone: 'info',
+      });
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const activeEmergencies = filteredEmergencies.filter((e) => e.status !== 'Resolved').length;
   const activeVehicles = state.vehicles.filter(
     (v) => v.status === 'Delivering' || v.status === 'Assigned'
   ).length;
@@ -108,6 +156,16 @@ export const MapPage: React.FC = () => {
           </div>
 
           <button
+            onClick={handleRefreshMap}
+            disabled={refreshing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 transition disabled:opacity-60"
+            title="Refresh map telemetry"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+
+          <button
             onClick={() => setShowInspector((v) => !v)}
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700"
           >
@@ -152,15 +210,56 @@ export const MapPage: React.FC = () => {
             </div>
           </div>
 
+          <div className="pt-2 border-t border-slate-800 space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
+              <Filter className="w-3.5 h-3.5 text-cyan-400" />
+              Incident Filters
+            </div>
+            <select
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value as EmergencyType | 'All')}
+              aria-label="Filter map incidents by category"
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-[11px] text-slate-200"
+            >
+              <option value="All">All Categories</option>
+              {(['Flood', 'Cyclone', 'Earthquake', 'Fire', 'Medical Emergency', 'Other'] as EmergencyType[]).map(
+                (t) => (
+                  <option key={t} value={t}>{t}</option>
+                )
+              )}
+            </select>
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as EmergencyStatus | 'All')}
+              aria-label="Filter map incidents by status"
+              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-2 py-1.5 text-[11px] text-slate-200"
+            >
+              <option value="All">All Statuses</option>
+              {(['Active', 'Responding', 'Contained', 'Resolved'] as EmergencyStatus[]).map((s) => (
+                <option key={s} value={s}>{s}</option>
+              ))}
+            </select>
+            <div className="relative">
+              <Search className="w-3 h-3 text-slate-400 absolute left-2.5 top-2" />
+              <input
+                type="text"
+                value={entitySearch}
+                onChange={(e) => setEntitySearch(e.target.value)}
+                placeholder="Filter incidents/fleet..."
+                className="w-full pl-7 pr-2 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-[11px] text-white focus:border-cyan-400 focus:outline-none"
+              />
+            </div>
+          </div>
+
           <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-400">
-            Click any marker or route on the satellite map to inspect live coordinates &amp; resources.
+            Click any marker or route on the satellite map to inspect coordinates &amp; simulated resources.
           </div>
         </aside>
 
         {/* MAIN AREA: FULL SATELLITE MAP */}
         <div className={showInspector ? 'lg:col-span-7' : 'lg:col-span-10'}>
           <CommandMap
-            state={state}
+            state={filteredMapState}
             fullPageMode={true}
             heightClass="h-[calc(100vh-235px)] min-h-[540px]"
             focusCoords={focusCoords}
@@ -219,7 +318,7 @@ export const MapPage: React.FC = () => {
                 <Navigation className="w-3.5 h-3.5" /> Fleet GPS Telemetry (Sim)
               </span>
               <div className="space-y-1.5">
-                {state.vehicles.map((v) => (
+                {filteredVehicles.map((v) => (
                   <button
                     key={v.id}
                     onClick={() => {

@@ -178,6 +178,24 @@ export interface AgentState {
   confidenceScore: number;
   metricsLabel: string;
   metricsValue: string;
+  responsibility?: string;
+  lastInputSummary?: string;
+  lastReasoning?: string;
+}
+
+export interface AgentExecutionTrace {
+  agentId: AgentId;
+  agentName: string;
+  stepNumber: number;
+  responsibility: string;
+  inputSummary: string;
+  outputSummary: string;
+  reasoning: string;
+  supportingData: string[];
+  communicatesWith: string[];
+  executionStatus: 'Completed' | 'Warning' | 'Fallback';
+  engineMode: 'Rule-Based Fallback (Simulated)' | 'Hybrid LLM + Rule Engine';
+  durationMs: number;
 }
 
 export interface AgentTimelineEvent {
@@ -265,6 +283,8 @@ export interface MissionPlan {
     assignedUnit: string;
   }>;
   agentDecisionLog: AgentTimelineEvent[];
+  agentExecutionTraces?: AgentExecutionTrace[];
+  deduplicationNote?: string;
   finalResponsePlan: string[];
   dispatchedDeliveryIds?: string[];
 }

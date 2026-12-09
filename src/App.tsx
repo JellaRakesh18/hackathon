@@ -1,25 +1,42 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { Loader2, RefreshCw, ShieldCheck, UserCheck } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Layout } from './components/Layout';
 import { ToastContainer } from './components/ToastContainer';
 import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { MapPage } from './pages/MapPage';
-import { AgentsPage } from './pages/AgentsPage';
-import { MissionPlannerPage } from './pages/MissionPlannerPage';
-import { EmergenciesPage } from './pages/EmergenciesPage';
-import { SosPortalPage } from './pages/SosPortalPage';
-import { InventoryPage } from './pages/InventoryPage';
-import { SuppliersPage } from './pages/SuppliersPage';
-import { FleetPage } from './pages/FleetPage';
-import { ReliefRequestsPage } from './pages/ReliefRequestsPage';
-import { WeatherRiskPage } from './pages/WeatherRiskPage';
-import { SimulationPage } from './pages/SimulationPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
-import { NotificationsPage } from './pages/NotificationsPage';
-import { DigitalTwinPage } from './pages/DigitalTwinPage';
-import { UsersAdminPage } from './pages/UsersAdminPage';
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const MapPage = lazy(() => import('./pages/MapPage').then((m) => ({ default: m.MapPage })));
+const AgentsPage = lazy(() => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage })));
+const MissionPlannerPage = lazy(() =>
+  import('./pages/MissionPlannerPage').then((m) => ({ default: m.MissionPlannerPage }))
+);
+const EmergenciesPage = lazy(() =>
+  import('./pages/EmergenciesPage').then((m) => ({ default: m.EmergenciesPage }))
+);
+const SosPortalPage = lazy(() => import('./pages/SosPortalPage').then((m) => ({ default: m.SosPortalPage })));
+const InventoryPage = lazy(() => import('./pages/InventoryPage').then((m) => ({ default: m.InventoryPage })));
+const SuppliersPage = lazy(() => import('./pages/SuppliersPage').then((m) => ({ default: m.SuppliersPage })));
+const FleetPage = lazy(() => import('./pages/FleetPage').then((m) => ({ default: m.FleetPage })));
+const ReliefRequestsPage = lazy(() =>
+  import('./pages/ReliefRequestsPage').then((m) => ({ default: m.ReliefRequestsPage }))
+);
+const WeatherRiskPage = lazy(() =>
+  import('./pages/WeatherRiskPage').then((m) => ({ default: m.WeatherRiskPage }))
+);
+const SimulationPage = lazy(() =>
+  import('./pages/SimulationPage').then((m) => ({ default: m.SimulationPage }))
+);
+const AnalyticsPage = lazy(() => import('./pages/AnalyticsPage').then((m) => ({ default: m.AnalyticsPage })));
+const NotificationsPage = lazy(() =>
+  import('./pages/NotificationsPage').then((m) => ({ default: m.NotificationsPage }))
+);
+const DigitalTwinPage = lazy(() =>
+  import('./pages/DigitalTwinPage').then((m) => ({ default: m.DigitalTwinPage }))
+);
+const UsersAdminPage = lazy(() =>
+  import('./pages/UsersAdminPage').then((m) => ({ default: m.UsersAdminPage }))
+);
 
 const CompleteProfileView: React.FC = () => {
   const { sessionUser, completePhoneProfile, signOut } = useApp();
@@ -202,7 +219,16 @@ const AppContent: React.FC = () => {
 
   return (
     <Layout>
-      {renderPage()}
+      <Suspense
+        fallback={
+          <div className="min-h-[360px] flex flex-col items-center justify-center gap-3 text-slate-300">
+            <Loader2 className="w-7 h-7 text-cyan-400 animate-spin" />
+            <span className="text-xs font-medium tracking-wide">Loading RescueNet AI Module...</span>
+          </div>
+        }
+      >
+        {renderPage()}
+      </Suspense>
       <ToastContainer />
     </Layout>
   );

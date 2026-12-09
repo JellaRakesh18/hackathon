@@ -2,79 +2,127 @@
 
 **When Every Second Matters, AI Coordinates Every Move.**
 
-Hackathon Theme: **PS 02 – Autonomous Emergency Response & Supply Chain Logistics Swarm**
-
-RescueNet AI is a full-stack, multi-agent Emergency Operations Centre web application built with React, TypeScript, Tailwind CSS, Leaflet (OpenStreetMap), Recharts, and a Node.js + Express backend with persistent local storage.
-
----
-
-## Core Capabilities
-
-- **Command Dashboard & Dedicated Full-Page Satellite Map (`/map`)**: Real-time KPIs, Esri World Imagery **Satellite / Street / Hybrid** views, **12 switchable GIS layers** (Emergencies, Critical Alerts, Flood Zones, Cyclone Watch, Relief Camps, Hospitals, Shelters, Warehouses, Vehicles, Supply Distribution, Active Routes, Weather), marker clustering, location search, live cursor coordinates, and full-screen mode.
-- **Weather Monitoring & AI Risk Analysis (`/risk`)**: Integrates verified live & 48h historical telemetry from **Open-Meteo** alongside clearly labeled simulated river/cyclone advisories and probabilistic regional risk scores.
-- **Isolated Disaster Simulation (`/simulation`)**: Run Flood, Cyclone, Heavy Rainfall, Supply Shortage, or Multi-Emergency simulations with Start/Pause/Reset/Compare Scenarios without mutating live operational records.
-- **Public SOS Portal (`/sos`)**: Map-click coordinate picker, automatic duplicate detection, masked contact privacy, and role-gated operator verification (`Submitted -> Under Review -> Verified -> Assigned -> Resolved`).
-- **Smart Route Planner & GPS Fleet (`/fleet`)**: Closure-aware routing avoiding blocked/hazardous roads, plus `All / Available / Assigned / In Transit / Maintenance` fleet filters.
-- **Incident Timelines, Multilingual Alerts (EN/TE/HI), Supabase Auth + Server RBAC, Offline Cache, Analytics (CSV/PDF), & 3D Digital Twin (`/twin`)**.
-- **User & Role Management (`/users`)**: Supabase **Mobile Number (+91) + SMS OTP** authentication (`LoginPage`), persistent sessions, server-enforced JWT + Postgres RLS role permissions (`Administrator`, `Emergency Operator`, `Logistics Manager`, `Viewer`), OTP rate-limiting, and PII masking for Viewer accounts.
-  - **Phone Auth Setup**: Enable **Phone** provider and configure an SMS provider (Twilio, MessageBird, Vonage, or Textlocal) in **Supabase Dashboard → Authentication → Providers → Phone**.
-- **7-Agent AI Swarm Control Centre**:
-  1. **Emergency Detection Agent** — Classifies incident type, severity, affected population, and supply needs.
-  2. **Weather Intelligence Agent** — Evaluates simulated rainfall, wind, and flood advisories.
-  3. **Supply Chain Agent** — Matches warehouse SKUs and regional suppliers while flagging shortages.
-  4. **Route Optimisation Agent** — Estimates simulated corridor distances/ETAs and suggests bypasses while explicitly flagging unverified live road status.
-  5. **Resource Allocation Agent** — Prioritizes Tier-1 critical supplies and prevents duplicate dispatches.
-  6. **Delivery Coordination Agent** — Assigns standby fleet units and creates delivery waves.
-  7. **Master Orchestrator Agent** — Coordinates all agents, resolves conflicts, and generates an auditable response plan & timeline.
-- **AI Mission Planner**: Accepts natural-language emergency scenarios (with one-click Vijayawada 500-person flood demo preset), runs the deterministic rule-based swarm engine (no external paid API key required), and outputs an 8-section structured plan.
-- **Emergency Management**: Report new emergencies, trigger automatic swarm planning, update statuses, and delete records.
-- **Supply Inventory & Suppliers**: Search/filter SKUs, add products, update stock with automatic low-stock alerts, register suppliers, and replenish partner stock.
-- **Vehicle & Fleet Tracking**: Filter vehicles (`Available`, `Assigned`, `Delivering`), advance simulated GPS telemetry along delivery waypoints, and update delivery order progress.
-- **Relief Request Management**: Camp coordinators submit supply requests; admins approve, reject, or assign vehicles to dispatch convoys.
-- **Analytics & Reports**: 6 Recharts visualizations plus downloadable `.txt` Emergency Operations Summary generation.
-- **Notification Centre**: Toast alerts and filterable alert history.
-
-> **Simulation Notice**: All incidents, weather advisories, GPS vehicle coordinates, road conditions, and delivery telemetry in this prototype are fictional demonstration data and are clearly labeled as simulated.
+**Problem Statement:** PS 02 – Autonomous Emergency Response & Supply Chain Logistics Swarm  
+**Live App (Vercel):** https://rescuenet-ai-six.vercel.app  
+**Backup App (Render):** https://rescuenet-ai-zsrp.onrender.com  
+**Repository:** https://github.com/JellaRakesh18/hackathon
 
 ---
 
-## Tech Stack
+## 1. Project Overview
+**RescueNet AI** is a full-stack Emergency Operations Centre (EOC) and multi-agent disaster logistics coordination platform built for Indian emergency corridors (Vijayawada, Hyderabad, Chennai, Bengaluru, and Anantapur). It connects emergency intake, warehouse inventory, regional suppliers, GPS fleet telemetry, relief shelters, and citizen SOS verification under role-based access control.
 
-- **Frontend**: React 18, Vite, TypeScript, Tailwind CSS v4, Lucide React, Recharts, Leaflet
-- **Backend**: Node.js, Express, TypeScript (`tsx`)
-- **Database & Persistence**: Supabase Postgres (`@supabase/supabase-js`) with Row-Level Security + local JSON cache (`server/data/store.json`)
+> **Simulation Notice:** Incident datasets, supply stock levels, vehicle coordinates, road closure advisories, and swarm simulations are demonstration data and are explicitly labeled as simulated. Weather forecasts integrate live Open-Meteo APIs with labeled simulated fallbacks.
 
 ---
 
-## Setup & Run Instructions
+## 2. Problem Statement & Proposed Solution
 
-1. **Install dependencies**:
+### Problem Statement (PS 02)
+During floods, cyclones, and regional medical crises, emergency coordination stalls across fragmented spreadsheets, siloed warehouses, unverified road closures, and unprioritized relief dispatches.
+
+### Proposed Solution
+RescueNet AI unifies:
+1. A **7-Agent AI Swarm Pipeline** with explicit per-agent contracts, conflict resolution, and **mandatory human confirmation** before dispatching resources.
+2. A **Satellite GIS Operations Map (`/map`)** powered by Leaflet + Esri World Imagery (Satellite, Street, and Hybrid modes), 12 toggleable operational layers, category/status filtering, and OpenStreetMap Nominatim location search.
+3. **Supabase Postgres + Row-Level Security (RLS)** persistent storage synced on both authenticated operator actions and public Citizen SOS submissions.
+
+---
+
+## 3. Seven-Agent Architecture
+
+All 7 specialist agents run inside modular, error-bounded execution stages ([server/agentEngine.ts](file:///c:/Users/SMILES/hacathon1/server/agentEngine.ts)) emitting structured `AgentExecutionTrace` records (responsibility, input, output, reasoning, supporting data, latency, and engine mode):
+
+| Step | Agent | Responsibility | Key Inputs | Structured Output | Communicates With |
+| :---: | :--- | :--- | :--- | :--- | :--- |
+| **1** | **Emergency Detection Agent** | Classify disaster type, severity, affected population, and baseline SKU needs | Prompt / intake payload, city coordinates | Triaged summary, coordinates, supply demand list | Weather, Supply Chain, Orchestrator |
+| **2** | **Weather Intelligence Agent** | Assess rainfall rate, wind speed, and flood risk along target zone | Target city & coordinates | Weather advisory & risk level | Route Optimisation, Orchestrator |
+| **3** | **Supply Chain Agent** | Locate nearest stocked hubs and flag shortfalls | Demand SKUs, warehouse inventory, suppliers | Matched suppliers & shortfall metrics | Resource Allocation, Route Optimisation, Orchestrator |
+| **4** | **Route Optimisation Agent** | Check closures/flood cautions and estimate bypass corridors without claiming live road clearance | Origin hubs, target zone, road closures | Simulated distance, ETA, risk & bypass route | Delivery Coordination, Orchestrator |
+| **5** | **Resource Allocation Agent** | Rank Tier-1 medical/water supplies and detect duplicate active convoys | Demand list, active deliveries, recent plans | Tiered allocation + deduplication note | Delivery Coordination, Orchestrator |
+| **6** | **Delivery Coordination Agent** | Assign standby vehicles and generate wave schedule (`autoDispatch=true` only on authorized approval) | Available fleet, supplier origins, authorization flag | Vehicle wave plan (`DEL-*` only when authorized) | Master Orchestrator |
+| **7** | **Master Orchestrator Agent** | Combine all 6 agent outputs, resolve conflicts, and preserve human oversight | All 6 specialist traces | Unified 5-point response plan & decision timeline | Command Operator |
+
+**Graceful Fallback & Transparency:** When `OPENAI_API_KEY` is not set, all agents run deterministically in **Rule-Based Fallback (Simulated)** mode and clearly label every output accordingly.
+
+---
+
+## 4. Technology Stack
+- **Frontend:** React 18, TypeScript, Vite 6 (route code-splitting + vendor chunking), Tailwind CSS v4, Lucide React, Recharts, Leaflet
+- **Backend:** Node.js, Express 4, TypeScript (`tsx`)
+- **Database & Auth:** Supabase Postgres (`@supabase/supabase-js` v2), Row-Level Security (RLS), Supabase Phone Auth (`+91` SMS OTP) + JWT verification
+- **Hosting:** Vercel (Vite static CDN + Express serverless function at `/api/index`) & Render (Node web service via `render.yaml`)
+
+---
+
+## 5. Database Architecture (Supabase Postgres + RLS)
+Project ID: `dfwulrjuaovprwseyfzw` (`ap-south-1`, Postgres 17).  
+All tables have RLS enabled (`public.user_profiles`, `emergencies`, `suppliers`, `inventory_items`, `vehicles`, `relief_requests`, `deliveries`, `agent_states`, `agent_timeline`, `weather_reports`, `notifications`, `facilities`, `road_closures`, `sos_reports`, `distribution_history`, `audit_logs`, `app_state_meta`):
+- **Public Reads:** Non-PII operational tables allow read hydration (`SELECT`) cleanly on startup.
+- **Role-Gated Writes (`INSERT`, `UPDATE`, `DELETE`):** Verified via `private.has_role(allowed_roles)` (`SECURITY DEFINER`, `set search_path = ''`) matching `Administrator`, `Emergency Operator`, and `Logistics Manager` permissions.
+- **Self-Profile Safety:** `public.user_profiles` includes `phone` and restricts self-updates strictly to `full_name` (`role = private.current_user_role()` prevents privilege escalation).
+- **Unverified Public SOS Safety:** `sos_reports` allows `anon` inserts **only** when `status = 'Submitted' AND verified_by IS NULL AND assigned_emergency_id IS NULL`.
+
+---
+
+## 6. Key API Endpoints
+- **Health & Config:** `GET /api/health`, `GET /api/auth/config`, `GET /api/auth/phone-status`, `GET /api/map/config`, `GET /api/map/geocode`
+- **Auth & Users:** `POST /api/auth/otp-preflight`, `POST /api/auth/otp-release`, `GET /api/auth/me`, `POST /api/auth/profile`, `GET /api/users` *(Admin)*, `PATCH /api/users/:id/role` *(Admin)*
+- **Operations (JWT + Role-Gated):**
+  - `GET /api/state`, `POST /api/reset` *(Admin)*
+  - `GET/POST /api/emergencies`, `POST /api/emergencies/:id/authorize-dispatch` *(Admin / Logistics Manager)*, `PATCH/DELETE /api/emergencies/:id`
+  - `GET/POST/PATCH/DELETE /api/inventory`, `GET/POST/PATCH /api/suppliers`
+  - `GET/POST/PATCH /api/vehicles`, `POST /api/vehicles/tick`
+  - `GET/POST/PATCH /api/relief-requests`, `PATCH /api/deliveries/:id`
+  - `POST /api/agents/simulate`, `POST /api/routes/plan`, `POST /api/routes/dispatch`
+  - `POST /api/sos` *(Public, rate-limited)*, `PATCH /api/sos/:id` *(Admin / Emergency Operator)*
+  - `GET /api/weather/live`, `GET /api/analytics`, `POST /api/audit`
+
+---
+
+## 7. Setup Instructions (Local)
+1. Install dependencies:
    ```bash
    npm install
    ```
-
-2. **Configure environment variables**:
-   Copy `.env.example` to `.env` and fill in your Supabase credentials (never expose `SUPABASE_SERVICE_ROLE_KEY` in frontend code):
-   - `SUPABASE_URL`: Your Supabase project API URL
-   - `SUPABASE_PUBLISHABLE_KEY`: Publishable key for read hydration
-   - `SUPABASE_SERVICE_ROLE_KEY` *(optional for full cloud write sync)*: Service role / secret key from **Supabase Dashboard → Project Settings → API Keys**
-   - **Map Provider & Security**: Never place map keys in `VITE_*` variables or frontend code. When `MAPTILER_API_KEY` is set in `.env`, the Express backend proxies MapTiler Satellite Hybrid tiles through `/api/map/tiles/:z/:x/:y` so secrets stay on the server. When omitted, RescueNet AI automatically uses the **free keyless Esri World Imagery (Satellite) + World Boundaries & Places** tile layers.
-   The platform works out of the box even without external AI or map keys using its deterministic multi-agent engine and local JSON mirror.
-
-3. **Run in development mode (Frontend + Backend)**:
+2. Copy `.env.example` to `.env` and set:
+   - `SUPABASE_URL`
+   - `SUPABASE_PUBLISHABLE_KEY`
+   - Optional: `SUPABASE_SERVICE_ROLE_KEY`, `OPENAI_API_KEY`, `MAPTILER_API_KEY` *(never expose secret keys in frontend code or `VITE_*` variables)*.
+3. Run development servers:
    ```bash
    npm run dev
    ```
-   - Frontend UI: `http://localhost:5173`
+   - Frontend: `http://localhost:5173`
    - Backend API: `http://localhost:3001`
-
-4. **Type-check and build for production**:
+4. Run automated verification tests & production build:
    ```bash
+   npm test
    npm run build
-   ```
-
-5. **Run production server (serves both built UI and API on port 3001)**:
-   ```bash
    npm start
    ```
-   Open `http://localhost:3001`.
+
+---
+
+## 8. Deployment Instructions
+- **Vercel:** Configured via [vercel.json](file:///c:/Users/SMILES/hacathon1/vercel.json) and [api/index.ts](file:///c:/Users/SMILES/hacathon1/api/index.ts) (auto-deploys from `main`). Uses `os.tmpdir()` scratch storage + awaited Supabase Postgres cloud sync on every mutation.
+- **Render:** Configured via [render.yaml](file:///c:/Users/SMILES/hacathon1/render.yaml) (`npm install --include=dev && npm run build`, `npm start`, `/api/health`).
+- **Supabase Dashboard Auth Setup:**
+  1. Enable **Phone** and add your SMS provider credentials (Twilio/etc.) under **Authentication → Providers → Phone**.
+  2. Add `https://rescuenet-ai-six.vercel.app` and `https://rescuenet-ai-zsrp.onrender.com` under **Authentication → URL Configuration**.
+
+---
+
+## 9. Demonstration Workflow (Synthetic Data)
+1. Sign in via Mobile OTP (or test public SOS from `/sos` / login card).
+2. Click **Trigger Vijayawada Flood Demo** on Dashboard or open **AI Mission Planner** (`/planner`).
+3. Click **Run AI Emergency Simulation** for Vijayawada (`500` people, food, water, first-aid, blankets).
+4. Inspect all **7 Agent Execution Contracts**, **Recommended Suppliers**, **Unverified Simulated Route Caution**, and **Human Approval Gate**.
+5. As **Administrator** or **Logistics Manager**, click **Authorize & Dispatch Fleet** and observe live fleet movement on **MAP** (`/map`) and updated KPIs in **Analytics** (`/analytics`).
+
+---
+
+## 10. Known Limitations & Future Improvements
+- **Real SMS OTP Delivery:** Supabase Phone Authentication currently reports `phoneEnabled: false` until an active SMS provider (Twilio + DLT-approved Indian sender) is enabled in the Supabase Dashboard.
+- **Role-Scoped Sync vs Service-Role Key:** Without `SUPABASE_SERVICE_ROLE_KEY`, authenticated operators persist changes via RLS JWT policies; public anonymous SOS inserts persist via dedicated `anon` insert policy, while unauthenticated edits remain blocked.
+- **Future Improvements:** Live IMD/CWC hydrological feeds, WebSocket push updates, Mapbox/Cesium 3D terrain elevation modeling, and Twilio/WhatsApp emergency dispatch webhooks.

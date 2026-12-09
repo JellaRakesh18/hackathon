@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import {
   CheckCircle2,
+  Filter,
   Plus,
+  Search,
   ShieldAlert,
   Sparkles,
   Trash2,
+  Truck,
   Users,
 } from 'lucide-react';
 import {
@@ -40,7 +43,11 @@ const SUPPLY_OPTIONS: SupplyCategory[] = [
 ];
 
 export const EmergenciesPage: React.FC = () => {
-  const { state, setState, pushToast } = useApp();
+  const { state, setState, pushToast, role } = useApp();
+
+  const canReport = role === 'Administrator' || role === 'Emergency Operator';
+  const canDispatch = role === 'Administrator' || role === 'Logistics Manager';
+  const canDelete = role === 'Administrator';
 
   const [title, setTitle] = useState('');
   const [type, setType] = useState<EmergencyType>('Flood');
@@ -54,11 +61,25 @@ export const EmergenciesPage: React.FC = () => {
     { item: 'Drinking water', quantity: 1000 },
   ]);
   const [description, setDescription] = useState('');
-  const [autoDispatch, setAutoDispatch] = useState(true);
+  const [autoDispatch, setAutoDispatch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [authorizingId, setAuthorizingId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<EmergencyStatus | 'All'>('All');
+  const [searchQuery, setSearchQuery] = useState('');
   const [latestPlan, setLatestPlan] = useState<MissionPlan | null>(null);
 
   if (!state) return null;
+
+  const filteredEmergencies = state.emergencies.filter((em) => {
+    const matchStatus = statusFilter === 'All' || em.status === statusFilter;
+    const q = searchQuery.trim().toLowerCase();
+    const matchSearch =
+      !q ||
+      em.title.toLowerCase().includes(q) ||
+      em.location.toLowerCase().includes(q) ||
+      em.id.toLowerCase().includes(q);
+    return matchStatus && matchSearch;
+  });
 
   const addSupplyLine = () => {
     if (supplyQty <= 0) return;
@@ -123,6 +144,28 @@ export const EmergenciesPage: React.FC = () => {
       pushToast({ title: 'Status Updated', message: `Emergency ${id} marked ${status}.`, tone: 'info' });
     } catch (err) {
       pushToast({ title: 'Update Failed', message: String(err), tone: 'error' });
+    }
+  };
+
+  const handleAuthorizeDispatch = async (id: string) => {
+    setAuthorizingId(id);
+    try {
+      const res = await api.authorizeEmergencyDispatch(id);
+      setState(res.state);
+      if (res.plan) setLatestPlan(res.plan);
+      pushToast({
+        title: 'Dispatch Authorized',
+        message: `Authorized simulated convoy dispatch for emergency ${id}.`,
+        tone: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Authorization Failed',
+        message: err instanceof Error ? err.message : 'Unable to authorize dispatch.',
+        tone: 'error',
+      });
+    } finally {
+      setAuthorizingId(null);
     }
   };
 
@@ -276,23 +319,31 @@ export const EmergenciesPage: React.FC = () => {
               />
             </div>
 
-            <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoDispatch}
-                onChange={(e) => setAutoDispatch(e.target.checked)}
-                className="rounded border-slate-600 bg-slate-900 text-cyan-500"
-              />
-              Auto-assign available vehicles & create simulated dispatch orders
-            </label>
+            {canDispatch && (
+              <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoDispatch}
+                  onChange={(e) => setAutoDispatch(e.target.checked)}
+                  className="rounded border-slate-600 bg-slate-900 text-cyan-500"
+                />
+                Explicitly authorize fleet dispatch immediately upon submission
+              </label>
+            )}
+            {!canDispatch && (
+              <p className="text-[11px] text-amber-300/90 bg-amber-500/10 px-2.5 py-1.5 rounded-lg border border-amber-500/20">
+                AI plans require Administrator or Logistics Manager confirmation before dispatching fleet vehicles.
+              </p>
+            )}
 
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 rounded-xl text-sm font-semibold bg-gradient-to-r from-red-500 to-orange-600 text-white shadow-lg shadow-red-500/20 hover:brightness-110 transition disabled:opacity-60 flex items-center justify-center gap-2"
+              disabled={submitting || !canReport}
+              title={canReport ? 'Log emergency and generate AI plan' : 'Requires Administrator or Emergency Operator role'}
+              className="w-full py-2.5 rounded-xl text-sm font-semibold bg-gradient-to-r from-red-500 to-orange-600 text-white shadow-lg shadow-red-500/20 hover:brightness-110 transition disabled:opacity-50 flex items-center justify-center gap-2"
             >
               <Sparkles className="w-4 h-4" />
-              {submitting ? 'Triggering AI Swarm...' : 'Submit Emergency & Generate AI Plan'}
+              {submitting ? 'Triggering AI Swarm...' : canReport ? 'Submit Emergency & Generate AI Plan' : `Reporting Locked (${role})`}
             </button>
           </form>
         </div>
@@ -321,13 +372,46 @@ export const EmergenciesPage: React.FC = () => {
           )}
 
           <div className="glass-panel rounded-2xl p-5">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-base font-bold text-white">Registered Emergencies ({state.emergencies.length})</h3>
-              <StatusBadge label="Simulated Incidents" tone="medium" />
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <h3 className="text-base font-bold text-white">
+                Registered Emergencies ({filteredEmergencies.length} / {state.emergencies.length})
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search emergencies..."
+                    className="pl-8 pr-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-white w-40 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
+                <div className="inline-flex items-center gap-1">
+                  <Filter className="w-3.5 h-3.5 text-cyan-400" />
+                  <select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value as EmergencyStatus | 'All')}
+                    aria-label="Filter registered emergencies by status"
+                    className="rounded-lg bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-slate-200"
+                  >
+                    <option value="All">All Statuses</option>
+                    {(['Active', 'Responding', 'Contained', 'Resolved'] as EmergencyStatus[]).map((st) => (
+                      <option key={st} value={st}>{st}</option>
+                    ))}
+                  </select>
+                </div>
+                <StatusBadge label="Simulated Incidents" tone="medium" />
+              </div>
             </div>
 
+            {filteredEmergencies.length === 0 ? (
+              <div className="p-6 rounded-xl bg-slate-900/60 border border-dashed border-slate-700 text-center text-xs text-slate-400">
+                No emergencies match your current search or status filter.
+              </div>
+            ) : (
             <div className="space-y-3">
-              {state.emergencies.map((em) => (
+              {filteredEmergencies.map((em) => (
                 <div key={em.id} className="p-4 rounded-xl bg-slate-900/75 border border-slate-800 space-y-2.5">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
@@ -386,11 +470,24 @@ export const EmergenciesPage: React.FC = () => {
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {em.status !== 'Resolved' && !em.assignedVehicleCode && (
+                        <button
+                          type="button"
+                          onClick={() => handleAuthorizeDispatch(em.id)}
+                          disabled={!canDispatch || authorizingId === em.id}
+                          title={canDispatch ? 'Human confirmation to dispatch fleet convoy' : 'Requires Administrator or Logistics Manager'}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 hover:bg-emerald-500/30 disabled:opacity-40 transition"
+                        >
+                          <Truck className="w-3 h-3" />
+                          {authorizingId === em.id ? 'Dispatching...' : 'Authorize Dispatch'}
+                        </button>
+                      )}
                       <select
                         value={em.status}
+                        disabled={!canReport}
                         onChange={(e) => handleStatusChange(em.id, e.target.value as EmergencyStatus)}
-                        className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-200"
+                        className="rounded-lg bg-slate-950 border border-slate-700 px-2 py-1 text-xs text-slate-200 disabled:opacity-50"
                       >
                         {(['Active', 'Responding', 'Contained', 'Resolved'] as EmergencyStatus[]).map((st) => (
                           <option key={st} value={st}>
@@ -400,8 +497,9 @@ export const EmergenciesPage: React.FC = () => {
                       </select>
                       <button
                         onClick={() => handleDelete(em.id)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 transition"
-                        title="Delete emergency record"
+                        disabled={!canDelete}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 disabled:opacity-30 transition"
+                        title={canDelete ? 'Delete emergency record' : 'Administrator role required to delete'}
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -410,6 +508,7 @@ export const EmergenciesPage: React.FC = () => {
                 </div>
               ))}
             </div>
+            )}
           </div>
         </div>
       </div>

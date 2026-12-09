@@ -4,10 +4,15 @@ import {
   AgentTimelineEvent,
   AlertNotification,
   AppStateSnapshot,
+  AuditLogEntry,
   DeliveryOrder,
+  DistributionLogEntry,
   Emergency,
+  FacilityNode,
   InventoryItem,
   ReliefRequest,
+  RoadClosure,
+  SosReport,
   Supplier,
   Vehicle,
   WeatherReport,
@@ -32,6 +37,9 @@ export const supabaseWriter: SupabaseClient | null =
     ? createClient(supabaseUrl, serviceRoleKey, { auth: { persistSession: false } })
     : null;
 
+let lastSyncError: string | null = null;
+let lastSyncedAt: string | null = null;
+
 export function getSupabaseStatus() {
   const projectRef = supabaseUrl.match(/^https:\/\/([^.]+)\.supabase\.co/)?.[1] || null;
   const rlsWriteReady = Boolean(supabaseReader);
@@ -42,6 +50,8 @@ export function getSupabaseStatus() {
     readEnabled: Boolean(supabaseReader),
     writeEnabled: Boolean(supabaseWriter) || rlsWriteReady,
     serviceRoleConfigured: Boolean(supabaseWriter),
+    lastSyncedAt,
+    lastSyncError,
     mode: supabaseWriter
       ? 'Supabase Postgres (Service-Role Read/Write Sync)'
       : rlsWriteReady
@@ -65,6 +75,11 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
       tlRes,
       wthRes,
       notifRes,
+      facRes,
+      closureRes,
+      sosRes,
+      distRes,
+      auditRes,
     ] = await Promise.all([
       supabaseReader.from('suppliers').select('*'),
       supabaseReader.from('inventory_items').select('*'),
@@ -76,6 +91,11 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
       supabaseReader.from('agent_timeline').select('*').order('timestamp', { ascending: false }).limit(60),
       supabaseReader.from('weather_reports').select('*'),
       supabaseReader.from('notifications').select('*').order('timestamp', { ascending: false }).limit(60),
+      supabaseReader.from('facilities').select('*'),
+      supabaseReader.from('road_closures').select('*').order('reported_at', { ascending: false }),
+      supabaseReader.from('sos_reports').select('*').order('submitted_at', { ascending: false }).limit(50),
+      supabaseReader.from('distribution_history').select('*').order('timestamp', { ascending: false }).limit(80),
+      supabaseReader.from('audit_logs').select('*').order('timestamp', { ascending: false }).limit(80),
     ]);
 
     const firstError =
@@ -140,6 +160,9 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
       description: r.description,
       status: r.status,
       reportedAt: r.reported_at,
+      assignedOperator: r.assigned_operator || undefined,
+      assignedVehicleCode: r.assigned_vehicle_code || undefined,
+      timeline: Array.isArray(r.timeline) && r.timeline.length > 0 ? r.timeline : undefined,
       aiResponsePlan: r.ai_response_plan,
       isSimulated: r.is_simulated,
     }));
@@ -243,8 +266,87 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
       message: r.message,
       timestamp: r.timestamp,
       read: r.read,
+      acknowledged: Boolean(r.acknowledged),
+      acknowledgedBy: r.acknowledged_by || undefined,
       isSimulated: r.is_simulated,
     }));
+
+    const facilities: FacilityNode[] | undefined =
+      !facRes.error && facRes.data && facRes.data.length > 0
+        ? facRes.data.map((f) => ({
+            id: f.id,
+            name: f.name,
+            kind: f.kind,
+            city: f.city,
+            coordinates: f.coordinates,
+            capacity: f.capacity,
+            occupied: f.occupied,
+            status: f.status,
+            contact: f.contact,
+            isSimulated: f.is_simulated,
+          }))
+        : undefined;
+
+    const roadClosures: RoadClosure[] | undefined =
+      !closureRes.error && closureRes.data && closureRes.data.length > 0
+        ? closureRes.data.map((c) => ({
+            id: c.id,
+            roadName: c.road_name,
+            city: c.city,
+            coordinates: c.coordinates,
+            status: c.status,
+            reason: c.reason,
+            dataType: c.data_type,
+            reportedAt: c.reported_at,
+          }))
+        : undefined;
+
+    const sosReports: SosReport[] | undefined =
+      !sosRes.error && sosRes.data && sosRes.data.length > 0
+        ? sosRes.data.map((s) => ({
+            id: s.id,
+            category: s.category,
+            location: s.location,
+            coordinates: s.coordinates,
+            description: s.description,
+            peopleAffected: s.people_affected,
+            contactProvided: s.contact_provided,
+            contactMasked: s.contact_masked || undefined,
+            status: s.status,
+            possibleDuplicateOf: s.possible_duplicate_of || null,
+            verifiedBy: s.verified_by || undefined,
+            assignedEmergencyId: s.assigned_emergency_id || undefined,
+            submittedAt: s.submitted_at,
+            isSimulated: s.is_simulated,
+          }))
+        : undefined;
+
+    const distributionHistory: DistributionLogEntry[] | undefined =
+      !distRes.error && distRes.data && distRes.data.length > 0
+        ? distRes.data.map((d) => ({
+            id: d.id,
+            itemName: d.item_name,
+            category: d.category,
+            quantity: d.quantity,
+            fromWarehouse: d.from_warehouse,
+            toDestination: d.to_destination,
+            timestamp: d.timestamp,
+            vehicleCode: d.vehicle_code,
+            isSimulated: d.is_simulated,
+          }))
+        : undefined;
+
+    const auditLogs: AuditLogEntry[] | undefined =
+      !auditRes.error && auditRes.data && auditRes.data.length > 0
+        ? auditRes.data.map((a) => ({
+            id: a.id,
+            timestamp: a.timestamp,
+            actorRole: a.actor_role,
+            action: a.action,
+            target: a.target,
+            details: a.details,
+          }))
+        : undefined;
 
     return {
       suppliers,
@@ -257,6 +359,11 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
       agentTimeline,
       weatherReports,
       notifications,
+      ...(facilities ? { facilities } : {}),
+      ...(roadClosures ? { roadClosures } : {}),
+      ...(sosReports ? { sosReports } : {}),
+      ...(distributionHistory ? { distributionHistory } : {}),
+      ...(auditLogs ? { auditLogs } : {}),
     };
   } catch (err) {
     console.warn('[RescueNet Supabase] Failed to hydrate snapshot:', err);
@@ -280,8 +387,10 @@ export async function syncSnapshotToSupabase(
   if (!writer) return;
 
   try {
-    await Promise.allSettled([
-      writer.from('suppliers').upsert(
+    const ops: Array<{ table: string; promise: PromiseLike<{ error: { message?: string; code?: string } | null }> }> = [
+      {
+        table: 'suppliers',
+        promise: writer.from('suppliers').upsert(
         state.suppliers.map((s) => ({
           id: s.id,
           name: s.name,
@@ -295,7 +404,10 @@ export async function syncSnapshotToSupabase(
           is_simulated: s.isSimulated,
         }))
       ),
-      writer.from('inventory_items').upsert(
+      },
+      {
+        table: 'inventory_items',
+        promise: writer.from('inventory_items').upsert(
         state.inventory.map((i) => ({
           id: i.id,
           name: i.name,
@@ -312,7 +424,10 @@ export async function syncSnapshotToSupabase(
           is_simulated: i.isSimulated,
         }))
       ),
-      writer.from('emergencies').upsert(
+      },
+      {
+        table: 'emergencies',
+        promise: writer.from('emergencies').upsert(
         state.emergencies.map((e) => ({
           id: e.id,
           title: e.title,
@@ -325,11 +440,17 @@ export async function syncSnapshotToSupabase(
           description: e.description,
           status: e.status,
           reported_at: e.reportedAt,
+          assigned_operator: e.assignedOperator || '',
+          assigned_vehicle_code: e.assignedVehicleCode || '',
+          timeline: e.timeline || [],
           ai_response_plan: e.aiResponsePlan ?? null,
           is_simulated: e.isSimulated,
         }))
       ),
-      writer.from('vehicles').upsert(
+      },
+      {
+        table: 'vehicles',
+        promise: writer.from('vehicles').upsert(
         state.vehicles.map((v) => ({
           id: v.id,
           code: v.code,
@@ -347,7 +468,10 @@ export async function syncSnapshotToSupabase(
           is_simulated: v.isSimulated,
         }))
       ),
-      writer.from('relief_requests').upsert(
+      },
+      {
+        table: 'relief_requests',
+        promise: writer.from('relief_requests').upsert(
         state.reliefRequests.map((r) => ({
           id: r.id,
           camp_name: r.campName,
@@ -364,7 +488,10 @@ export async function syncSnapshotToSupabase(
           is_simulated: r.isSimulated,
         }))
       ),
-      writer.from('deliveries').upsert(
+      },
+      {
+        table: 'deliveries',
+        promise: writer.from('deliveries').upsert(
         state.deliveries.map((d) => ({
           id: d.id,
           emergency_id: d.emergencyId ?? null,
@@ -388,7 +515,10 @@ export async function syncSnapshotToSupabase(
           is_simulated: d.isSimulated,
         }))
       ),
-      writer.from('agent_states').upsert(
+      },
+      {
+        table: 'agent_states',
+        promise: writer.from('agent_states').upsert(
         state.agents.map((a) => ({
           id: a.id,
           name: a.name,
@@ -402,7 +532,10 @@ export async function syncSnapshotToSupabase(
           metrics_value: a.metricsValue,
         }))
       ),
-      writer.from('agent_timeline').upsert(
+      },
+      {
+        table: 'agent_timeline',
+        promise: writer.from('agent_timeline').upsert(
         state.agentTimeline.slice(0, 30).map((t) => ({
           id: t.id,
           timestamp: t.timestamp,
@@ -414,7 +547,10 @@ export async function syncSnapshotToSupabase(
           is_simulated: t.isSimulated,
         }))
       ),
-      writer.from('notifications').upsert(
+      },
+      {
+        table: 'notifications',
+        promise: writer.from('notifications').upsert(
         state.notifications.slice(0, 30).map((n) => ({
           id: n.id,
           category: n.category,
@@ -423,11 +559,186 @@ export async function syncSnapshotToSupabase(
           message: n.message,
           timestamp: n.timestamp,
           read: n.read,
+          acknowledged: Boolean(n.acknowledged),
+          acknowledged_by: n.acknowledgedBy ?? null,
           is_simulated: n.isSimulated,
         }))
       ),
-    ]);
+      },
+      {
+        table: 'facilities',
+        promise: writer.from('facilities').upsert(
+        (state.facilities || []).map((f) => ({
+          id: f.id,
+          name: f.name,
+          kind: f.kind,
+          city: f.city,
+          coordinates: f.coordinates,
+          capacity: f.capacity,
+          occupied: f.occupied,
+          status: f.status,
+          contact: f.contact,
+          is_simulated: f.isSimulated,
+        }))
+      ),
+      },
+      {
+        table: 'road_closures',
+        promise: writer.from('road_closures').upsert(
+        (state.roadClosures || []).map((c) => ({
+          id: c.id,
+          road_name: c.roadName,
+          city: c.city,
+          coordinates: c.coordinates,
+          status: c.status,
+          reason: c.reason,
+          data_type: c.dataType,
+          reported_at: c.reportedAt,
+        }))
+      ),
+      },
+      {
+        table: 'sos_reports',
+        promise: writer.from('sos_reports').upsert(
+        (state.sosReports || []).slice(0, 50).map((s) => ({
+          id: s.id,
+          category: s.category,
+          location: s.location,
+          coordinates: s.coordinates,
+          description: s.description,
+          people_affected: s.peopleAffected,
+          contact_provided: s.contactProvided,
+          contact_masked: s.contactMasked ?? null,
+          status: s.status,
+          possible_duplicate_of: s.possibleDuplicateOf ?? null,
+          verified_by: s.verifiedBy ?? null,
+          assigned_emergency_id: s.assignedEmergencyId ?? null,
+          submitted_at: s.submittedAt,
+          is_simulated: s.isSimulated,
+        }))
+      ),
+      },
+      {
+        table: 'distribution_history',
+        promise: writer.from('distribution_history').upsert(
+        (state.distributionHistory || []).slice(0, 60).map((d) => ({
+          id: d.id,
+          item_name: d.itemName,
+          category: d.category,
+          quantity: d.quantity,
+          from_warehouse: d.fromWarehouse,
+          to_destination: d.toDestination,
+          timestamp: d.timestamp,
+          vehicle_code: d.vehicleCode,
+          is_simulated: d.isSimulated,
+        }))
+      ),
+      },
+      {
+        table: 'audit_logs',
+        promise: writer.from('audit_logs').upsert(
+        (state.auditLogs || []).slice(0, 60).map((a) => ({
+          id: a.id,
+          timestamp: a.timestamp,
+          actor_role: a.actorRole,
+          action: a.action,
+          target: a.target,
+          details: a.details,
+        }))
+      ),
+      },
+    ];
+
+    const settled = await Promise.allSettled(ops.map((op) => op.promise));
+    const unexpectedErrors: string[] = [];
+    let successCount = 0;
+
+    settled.forEach((res, idx) => {
+      const table = ops[idx].table;
+      if (res.status === 'rejected') {
+        unexpectedErrors.push(`${table}: ${String(res.reason)}`);
+        return;
+      }
+      if (res.value?.error) {
+        const code = res.value.error.code || '';
+        const msg = res.value.error.message || 'Unknown DB error';
+        // When syncing via user-scoped RLS without service_role, role-restricted tables may return 42501
+        if (code !== '42501' && !msg.toLowerCase().includes('row-level security')) {
+          unexpectedErrors.push(`${table}: ${msg}`);
+        }
+      } else {
+        successCount++;
+      }
+    });
+
+    if (successCount > 0) {
+      lastSyncedAt = new Date().toISOString();
+    }
+    if (unexpectedErrors.length > 0) {
+      lastSyncError = unexpectedErrors[0];
+      console.warn('[RescueNet Supabase] Partial sync warnings:', unexpectedErrors.join(' | '));
+    } else if (successCount > 0) {
+      lastSyncError = null;
+    }
   } catch (err) {
-    console.warn('[RescueNet Supabase] Cloud sync failed (local JSON mirror intact):', err);
+    lastSyncError = err instanceof Error ? err.message : 'Unknown Supabase sync error';
+    console.warn('[RescueNet Supabase] Cloud sync failed (local JSON mirror intact):', lastSyncError);
   }
+}
+
+export async function deleteRecordFromSupabase(
+  table: 'emergencies' | 'inventory_items' | 'suppliers' | 'vehicles' | 'sos_reports',
+  id: string,
+  accessToken?: string
+): Promise<{ ok: boolean; error?: string }> {
+  const writer =
+    supabaseWriter ||
+    (accessToken && supabaseUrl && publishableKey
+      ? createClient(supabaseUrl, publishableKey, {
+          auth: { persistSession: false },
+          global: { headers: { Authorization: `Bearer ${accessToken}` } },
+        })
+      : null);
+
+  if (!writer) return { ok: true };
+
+  const { error } = await writer.from(table).delete().eq('id', id);
+  if (error) {
+    lastSyncError = `${table}.delete(${id}): ${error.message}`;
+    console.warn('[RescueNet Supabase] Delete failed:', lastSyncError);
+    return { ok: false, error: error.message };
+  }
+  lastSyncedAt = new Date().toISOString();
+  lastSyncError = null;
+  return { ok: true };
+}
+
+export async function persistPublicSosToSupabase(sos: SosReport): Promise<{ ok: boolean; error?: string }> {
+  const client = supabaseWriter || supabaseReader;
+  if (!client) return { ok: true };
+
+  const { error } = await client.from('sos_reports').insert({
+    id: sos.id,
+    category: sos.category,
+    location: sos.location,
+    coordinates: sos.coordinates,
+    description: sos.description,
+    people_affected: sos.peopleAffected,
+    contact_provided: sos.contactProvided,
+    contact_masked: sos.contactMasked ?? null,
+    status: 'Submitted',
+    possible_duplicate_of: sos.possibleDuplicateOf ?? null,
+    verified_by: null,
+    assigned_emergency_id: null,
+    submitted_at: sos.submittedAt,
+    is_simulated: sos.isSimulated,
+  });
+
+  if (error) {
+    lastSyncError = `sos_reports.insert: ${error.message}`;
+    console.warn('[RescueNet Supabase] Public SOS persist failed:', lastSyncError);
+    return { ok: false, error: error.message };
+  }
+  lastSyncedAt = new Date().toISOString();
+  return { ok: true };
 }

@@ -112,6 +112,11 @@ export const api = {
       body: JSON.stringify(patch),
     }),
 
+  authorizeEmergencyDispatch: (id: string) =>
+    request<{ plan: MissionPlan | null; state: AppStateSnapshot }>(`/api/emergencies/${id}/authorize-dispatch`, {
+      method: 'POST',
+    }),
+
   deleteEmergency: (id: string) =>
     request<AppStateSnapshot>(`/api/emergencies/${id}`, { method: 'DELETE' }),
 
