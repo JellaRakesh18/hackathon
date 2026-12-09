@@ -20,12 +20,13 @@ interface MapConfigResponse {
 
 const DEFAULT_FALLBACK_CONFIG: MapConfigResponse = {
   mode: 'free-demo',
-  provider: 'Esri World Dark Gray Canvas (Free Demo)',
+  provider: 'Esri World Imagery (Satellite)',
   tileUrl:
-    'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
   referenceUrl:
-    'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-  attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin | Simulated Emergency Overlay',
+    'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+  attribution:
+    'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community | Simulated Overlay',
   keyConfigured: false,
 };
 
@@ -103,15 +104,15 @@ export const CommandMap: React.FC<CommandMapProps> = ({
 
     const tileGroup = L.layerGroup().addTo(map);
     const baseGridPane = map.createPane('offlineGridPane');
-    baseGridPane.style.zIndex = '210';
+    baseGridPane.style.zIndex = '190';
 
-    // Subtle regional corridor & city label overlay (always visible even offline)
+    // Subtle regional corridor & city label overlay (visible only if tiles are unreachable offline)
     SOUTH_INDIA_CORRIDORS.forEach((coords, idx) => {
       L.polyline(coords, {
         pane: 'offlineGridPane',
         color: idx === 0 ? '#1e3a5f' : '#164e63',
         weight: idx === 0 ? 2 : 1,
-        opacity: 0.55,
+        opacity: 0.45,
         dashArray: idx === 0 ? undefined : '4 8',
       }).addTo(map);
     });
@@ -136,13 +137,15 @@ export const CommandMap: React.FC<CommandMapProps> = ({
 
     L.tileLayer(mapConfig.tileUrl, {
       attribution: mapConfig.attribution,
-      maxZoom: 18,
+      maxNativeZoom: 17,
+      maxZoom: 19,
     }).addTo(tileGroup);
 
     if (mapConfig.referenceUrl) {
       L.tileLayer(mapConfig.referenceUrl, {
-        maxZoom: 18,
-        opacity: 0.9,
+        maxNativeZoom: 17,
+        maxZoom: 19,
+        opacity: 0.92,
       }).addTo(tileGroup);
     }
   }, [mapConfig]);

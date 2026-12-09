@@ -54,7 +54,7 @@ app.get('/api/health', (_req: Request, res: Response) => {
       hydrated: store.isSupabaseHydrated(),
     },
     aiMode: process.env.OPENAI_API_KEY ? 'Hybrid LLM + Rule-Based Swarm' : 'Deterministic Rule-Based Swarm',
-    mapMode: process.env.MAPTILER_API_KEY || process.env.CARTO_API_KEY ? 'Authenticated Proxy' : 'Free Keyless Demo Basemap',
+    mapMode: process.env.MAPTILER_API_KEY ? 'Authenticated Satellite Proxy' : 'Esri World Imagery (Satellite)',
   });
 });
 
@@ -68,32 +68,30 @@ app.get('/api/supabase/status', (_req: Request, res: Response) => {
 // ---------------- SECURE MAP TILE CONFIG & PROXY ----------------
 app.get('/api/map/config', (_req: Request, res: Response) => {
   const hasMaptiler = Boolean(process.env.MAPTILER_API_KEY);
-  const hasCarto = Boolean(process.env.CARTO_API_KEY);
 
-  if (hasMaptiler || hasCarto) {
+  if (hasMaptiler) {
     res.json({
       mode: 'authenticated-proxy',
-      provider: hasMaptiler ? 'MapTiler Dark (Backend Proxy)' : 'CARTO DarkMatter (Backend Proxy)',
+      provider: 'MapTiler Satellite Hybrid (Backend Proxy)',
       tileUrl: '/api/map/tiles/{z}/{x}/{y}',
       referenceUrl: null,
-      attribution: hasMaptiler
-        ? '&copy; MapTiler &copy; OpenStreetMap contributors | Simulated Overlay'
-        : '&copy; CARTO &copy; OpenStreetMap contributors | Simulated Overlay',
+      attribution: '&copy; MapTiler &copy; OpenStreetMap contributors | Simulated Overlay',
       requiresKey: false,
       keyConfigured: true,
     });
     return;
   }
 
-  // Free keyless demo option: Esri World Dark Gray Canvas + Reference labels
+  // Free keyless satellite option: Esri World Imagery + Boundaries/Places reference labels
   res.json({
     mode: 'free-demo',
-    provider: 'Esri World Dark Gray Canvas (Free Demo)',
+    provider: 'Esri World Imagery (Satellite)',
     tileUrl:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
     referenceUrl:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-    attribution: 'Tiles &copy; Esri &mdash; Esri, HERE, Garmin | Simulated Emergency Overlay',
+      'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
+    attribution:
+      'Tiles &copy; Esri &mdash; Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community | Simulated Overlay',
     requiresKey: false,
     keyConfigured: false,
   });
@@ -107,17 +105,12 @@ app.get('/api/map/tiles/:z/:x/:y', async (req: Request, res: Response) => {
   }
 
   const maptilerKey = process.env.MAPTILER_API_KEY;
-  const cartoKey = process.env.CARTO_API_KEY;
-  let upstreamUrl = '';
-
-  if (maptilerKey) {
-    upstreamUrl = `https://api.maptiler.com/maps/dataviz-dark/256/${z}/${x}/${y}.png?key=${encodeURIComponent(maptilerKey)}`;
-  } else if (cartoKey) {
-    upstreamUrl = `https://a.basemaps.cartocdn.com/dark_all/${z}/${x}/${y}.png?api_key=${encodeURIComponent(cartoKey)}`;
-  } else {
-    res.status(404).json({ error: 'No backend map API key configured. Use free demo tile mode.' });
+  if (!maptilerKey) {
+    res.status(404).json({ error: 'No backend satellite API key configured. Use Esri World Imagery mode.' });
     return;
   }
+
+  const upstreamUrl = `https://api.maptiler.com/maps/hybrid/256/${z}/${x}/${y}.jpg?key=${encodeURIComponent(maptilerKey)}`;
 
   try {
     const upstream = await fetch(upstreamUrl);

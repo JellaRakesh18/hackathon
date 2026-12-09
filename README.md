@@ -51,7 +51,7 @@ RescueNet AI is a full-stack, multi-agent Emergency Operations Centre web applic
    - `SUPABASE_URL`: Your Supabase project API URL
    - `SUPABASE_PUBLISHABLE_KEY`: Publishable key for read hydration
    - `SUPABASE_SERVICE_ROLE_KEY` *(optional for full cloud write sync)*: Service role / secret key from **Supabase Dashboard → Project Settings → API Keys**
-   - **Map Provider & Security**: Never place map keys in `VITE_*` variables or frontend code. When `MAPTILER_API_KEY` or `CARTO_API_KEY` is set in `.env`, the Express backend proxies map tiles through `/api/map/tiles/:z/:x/:y` so secrets stay on the server. When omitted, RescueNet AI automatically uses the **free keyless Esri World Dark Gray Canvas + Reference** basemap (avoiding CARTO's unauthenticated `"API KEY REQUIRED"` watermark).
+   - **Map Provider & Security**: Never place map keys in `VITE_*` variables or frontend code. When `MAPTILER_API_KEY` is set in `.env`, the Express backend proxies MapTiler Satellite Hybrid tiles through `/api/map/tiles/:z/:x/:y` so secrets stay on the server. When omitted, RescueNet AI automatically uses the **free keyless Esri World Imagery (Satellite) + World Boundaries & Places** tile layers.
    The platform works out of the box even without external AI or map keys using its deterministic multi-agent engine and local JSON mirror.
 
 3. **Run in development mode (Frontend + Backend)**:
