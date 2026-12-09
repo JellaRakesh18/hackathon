@@ -21,7 +21,7 @@ export const TRANSLATIONS: Record<
     subtitle: 'Autonomous Emergency Response & Supply Chain Logistics Swarm',
     nav: {
       dashboard: 'Command Dashboard',
-      map: 'MAP (Satellite GIS)',
+      map: 'MAP',
       planner: 'AI Mission Planner',
       agents: 'AI Agent Swarm',
       emergencies: 'Incidents & Timeline',

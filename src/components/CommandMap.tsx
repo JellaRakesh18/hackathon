@@ -12,6 +12,35 @@ import {
 import { AppStateSnapshot, Coordinates, MapMode } from '../../shared/types';
 import { api } from '../services/api';
 
+export interface SelectedMapEntity {
+  id: string;
+  title: string;
+  category: string;
+  location: string;
+  coordinates: Coordinates;
+  status: string;
+  severity?: string;
+  assignedResources?: string;
+  details: string;
+}
+
+export const GIS_LAYER_META = [
+  ['emergencies', 'Emergencies', 'bg-red-500'],
+  ['criticalOnly', 'Critical Alerts', 'bg-rose-600'],
+  ['floodZones', 'Flood Zones', 'bg-orange-500'],
+  ['cycloneZones', 'Cyclone Watch', 'bg-amber-400'],
+  ['camps', 'Relief Camps', 'bg-purple-500'],
+  ['hospitals', 'Hospitals', 'bg-pink-500'],
+  ['shelters', 'Shelters', 'bg-indigo-400'],
+  ['suppliers', 'Warehouses', 'bg-sky-500'],
+  ['vehicles', 'Vehicles', 'bg-emerald-500'],
+  ['distribution', 'Distribution', 'bg-teal-400'],
+  ['routes', 'Active Routes', 'bg-cyan-400'],
+  ['weather', 'Weather Info', 'bg-blue-400'],
+] as const;
+
+export type GisLayerKey = (typeof GIS_LAYER_META)[number][0];
+
 interface CommandMapProps {
   state: AppStateSnapshot;
   heightClass?: string;
@@ -19,6 +48,11 @@ interface CommandMapProps {
   fullPageMode?: boolean;
   onMapClick?: (coords: Coordinates) => void;
   highlightedRouteWaypoints?: Coordinates[] | null;
+  externalLayers?: Record<GisLayerKey, boolean>;
+  externalMapMode?: MapMode;
+  onExternalMapModeChange?: (mode: MapMode) => void;
+  hideInlineLayerStrip?: boolean;
+  onSelectMarker?: (entity: SelectedMapEntity) => void;
 }
 
 interface ModeTileConfig {
@@ -66,23 +100,6 @@ const INDIA_ZOOM = 5;
 const CORRIDOR_CENTER: [number, number] = [15.45, 79.2];
 const CORRIDOR_ZOOM = 6;
 
-const LAYER_META = [
-  ['emergencies', 'Emergencies', 'bg-red-500'],
-  ['criticalOnly', 'Critical Alerts', 'bg-rose-600'],
-  ['floodZones', 'Flood Zones', 'bg-orange-500'],
-  ['cycloneZones', 'Cyclone Watch', 'bg-amber-400'],
-  ['camps', 'Relief Camps', 'bg-purple-500'],
-  ['hospitals', 'Hospitals', 'bg-pink-500'],
-  ['shelters', 'Shelters', 'bg-indigo-400'],
-  ['suppliers', 'Warehouses', 'bg-sky-500'],
-  ['vehicles', 'Vehicles', 'bg-emerald-500'],
-  ['distribution', 'Distribution', 'bg-teal-400'],
-  ['routes', 'Active Routes', 'bg-cyan-400'],
-  ['weather', 'Weather Info', 'bg-blue-400'],
-] as const;
-
-type LayerKey = (typeof LAYER_META)[number][0];
-
 export const CommandMap: React.FC<CommandMapProps> = ({
   state,
   heightClass = 'h-[470px]',
@@ -90,6 +107,11 @@ export const CommandMap: React.FC<CommandMapProps> = ({
   fullPageMode = false,
   onMapClick,
   highlightedRouteWaypoints = null,
+  externalLayers,
+  externalMapMode,
+  onExternalMapModeChange,
+  hideInlineLayerStrip = false,
+  onSelectMarker,
 }) => {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -98,9 +120,11 @@ export const CommandMap: React.FC<CommandMapProps> = ({
   const tileLayerGroupRef = useRef<L.LayerGroup | null>(null);
 
   const [modesConfig, setModesConfig] = useState<Record<MapMode, ModeTileConfig>>(DEFAULT_MODES);
-  const [mapMode, setMapMode] = useState<MapMode>('hybrid');
+  const [internalMapMode, setInternalMapMode] = useState<MapMode>('hybrid');
+  const mapMode = externalMapMode ?? internalMapMode;
+  const setMapMode = onExternalMapModeChange ?? setInternalMapMode;
   const [clusterEnabled, setClusterEnabled] = useState(false);
-  const [showLayerPanel, setShowLayerPanel] = useState(fullPageMode);
+  const [showLayerPanel, setShowLayerPanel] = useState(fullPageMode && !hideInlineLayerStrip);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [cursorCoords, setCursorCoords] = useState<Coordinates>({ lat: 16.5062, lng: 80.648 });
   const [currentZoom, setCurrentZoom] = useState(fullPageMode ? INDIA_ZOOM : CORRIDOR_ZOOM);
@@ -109,7 +133,7 @@ export const CommandMap: React.FC<CommandMapProps> = ({
   const [searching, setSearching] = useState(false);
   const [searchPin, setSearchPin] = useState<{ name: string; lat: number; lng: number } | null>(null);
 
-  const [layers, setLayers] = useState<Record<LayerKey, boolean>>({
+  const [internalLayers, setInternalLayers] = useState<Record<GisLayerKey, boolean>>({
     emergencies: true,
     criticalOnly: true,
     floodZones: true,
@@ -123,6 +147,7 @@ export const CommandMap: React.FC<CommandMapProps> = ({
     routes: true,
     weather: fullPageMode,
   });
+  const layers = externalLayers ?? internalLayers;
 
   useEffect(() => {
     let active = true;
@@ -319,7 +344,7 @@ export const CommandMap: React.FC<CommandMapProps> = ({
             : del.routeStatus.includes('Detour')
             ? '#f97316'
             : '#22d3ee';
-        L.polyline(
+        const poly = L.polyline(
           del.waypoints.map((w) => [w.lat, w.lng] as [number, number]),
           {
             color,
@@ -327,11 +352,22 @@ export const CommandMap: React.FC<CommandMapProps> = ({
             opacity: del.status === 'Delivered' ? 0.5 : 0.9,
             dashArray: del.status === 'Delivered' ? '4 6' : '8 6',
           }
-        )
-          .bindPopup(
-            `<div><b style="color:#67e8f9;">Route ${del.id} (${del.vehicleCode})</b><br/>${del.originName} &rarr; ${del.destinationName}<br/>Status: ${del.status} (${del.progressPercent}%)</div>`
-          )
-          .addTo(group);
+        ).bindPopup(
+          `<div><b style="color:#67e8f9;">Route ${del.id} (${del.vehicleCode})</b><br/>${del.originName} &rarr; ${del.destinationName}<br/>Status: ${del.status} (${del.progressPercent}%)</div>`
+        );
+        poly.on('click', () => {
+          onSelectMarker?.({
+            id: del.id,
+            title: `Route ${del.id} (${del.vehicleCode})`,
+            category: 'Active Route',
+            location: `${del.originName} -> ${del.destinationName}`,
+            coordinates: del.destinationCoords,
+            status: `${del.status} (${del.progressPercent}%)`,
+            assignedResources: del.cargoSummary,
+            details: `${del.routeStatus}${del.routeWarning ? ` — ${del.routeWarning}` : ''}`,
+          });
+        });
+        poly.addTo(group);
       });
     }
 
@@ -352,11 +388,22 @@ export const CommandMap: React.FC<CommandMapProps> = ({
             `<div style="width:24px;height:24px;border-radius:6px;background:rgba(14,165,233,0.92);border:2px solid #bae6fd;display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;box-shadow:0 0 12px rgba(14,165,233,0.6);">W</div>`,
             24
           );
-          L.marker([sup.coordinates.lat, sup.coordinates.lng], { icon })
-            .bindPopup(
-              `<div style="min-width:210px"><b style="color:#38bdf8;">${sup.name}</b><br/>ID: ${sup.id} • ${sup.location}<br/>Coords: ${sup.coordinates.lat}, ${sup.coordinates.lng}<br/>Status: <b>${sup.availability}</b><br/>Stock: ${sup.products.map((p) => `${p.category} (${p.stockQuantity})`).join(', ')}</div>`
-            )
-            .addTo(group);
+          const m = L.marker([sup.coordinates.lat, sup.coordinates.lng], { icon }).bindPopup(
+            `<div style="min-width:210px"><b style="color:#38bdf8;">${sup.name}</b><br/>ID: ${sup.id} • ${sup.location}<br/>Coords: ${sup.coordinates.lat}, ${sup.coordinates.lng}<br/>Status: <b>${sup.availability}</b><br/>Stock: ${sup.products.map((p) => `${p.category} (${p.stockQuantity})`).join(', ')}</div>`
+          );
+          m.on('click', () => {
+            onSelectMarker?.({
+              id: sup.id,
+              title: sup.name,
+              category: 'Warehouse / Supplier',
+              location: sup.location,
+              coordinates: sup.coordinates,
+              status: sup.availability,
+              assignedResources: sup.products.map((p) => `${p.category}: ${p.stockQuantity} ${p.unit}`).join(', '),
+              details: `Lead time ${sup.leadTimeHours}h • Contact ${sup.contactPhone}`,
+            });
+          });
+          m.addTo(group);
         });
       });
     }
@@ -382,11 +429,22 @@ export const CommandMap: React.FC<CommandMapProps> = ({
           `<div style="width:22px;height:22px;border-radius:6px;background:${color};border:2px solid #fff;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:800;">${badge}</div>`,
           22
         );
-        L.marker([fac.coordinates.lat, fac.coordinates.lng], { icon })
-          .bindPopup(
-            `<div style="min-width:210px"><b style="color:#f0abfc;">${fac.name}</b><br/>ID: ${fac.id} • ${fac.kind} (${fac.city})<br/>Coords: ${fac.coordinates.lat}, ${fac.coordinates.lng}<br/>Status: <b>${fac.status}</b> • Occupancy: ${fac.occupied}/${fac.capacity}</div>`
-          )
-          .addTo(group);
+        const m = L.marker([fac.coordinates.lat, fac.coordinates.lng], { icon }).bindPopup(
+          `<div style="min-width:210px"><b style="color:#f0abfc;">${fac.name}</b><br/>ID: ${fac.id} • ${fac.kind} (${fac.city})<br/>Coords: ${fac.coordinates.lat}, ${fac.coordinates.lng}<br/>Status: <b>${fac.status}</b> • Occupancy: ${fac.occupied}/${fac.capacity}</div>`
+        );
+        m.on('click', () => {
+          onSelectMarker?.({
+            id: fac.id,
+            title: fac.name,
+            category: fac.kind,
+            location: fac.city,
+            coordinates: fac.coordinates,
+            status: fac.status,
+            assignedResources: `Occupancy ${fac.occupied}/${fac.capacity}`,
+            details: `Contact: ${fac.contact}`,
+          });
+        });
+        m.addTo(group);
       });
     });
 
@@ -398,11 +456,23 @@ export const CommandMap: React.FC<CommandMapProps> = ({
             `<div style="width:22px;height:22px;border-radius:999px;background:rgba(168,85,247,0.94);border:2px solid #e9d5ff;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:700;">C</div>`,
             22
           );
-          L.marker([req.coordinates.lat, req.coordinates.lng], { icon })
-            .bindPopup(
-              `<div style="min-width:210px"><b style="color:#d8b4fe;">${req.campName}</b><br/>ID: ${req.id} • ${req.location}<br/>Coords: ${req.coordinates.lat}, ${req.coordinates.lng}<br/>Priority: <b>${req.priority}</b> • Status: <b>${req.status}</b><br/>Needs: ${req.requiredSupplies.map((s) => `${s.quantity} ${s.item}`).join(', ')}</div>`
-            )
-            .addTo(group);
+          const m = L.marker([req.coordinates.lat, req.coordinates.lng], { icon }).bindPopup(
+            `<div style="min-width:210px"><b style="color:#d8b4fe;">${req.campName}</b><br/>ID: ${req.id} • ${req.location}<br/>Coords: ${req.coordinates.lat}, ${req.coordinates.lng}<br/>Priority: <b>${req.priority}</b> • Status: <b>${req.status}</b><br/>Needs: ${req.requiredSupplies.map((s) => `${s.quantity} ${s.item}`).join(', ')}</div>`
+          );
+          m.on('click', () => {
+            onSelectMarker?.({
+              id: req.id,
+              title: req.campName,
+              category: 'Relief Camp',
+              location: req.location,
+              coordinates: req.coordinates,
+              status: req.status,
+              severity: req.priority,
+              assignedResources: req.requiredSupplies.map((s) => `${s.quantity} ${s.item}`).join(', '),
+              details: `Contact: ${req.contactName} (${req.contactPhone})`,
+            });
+          });
+          m.addTo(group);
         });
       });
     }
@@ -422,11 +492,24 @@ export const CommandMap: React.FC<CommandMapProps> = ({
             </div>`,
             28
           );
-          L.marker([em.coordinates.lat, em.coordinates.lng], { icon })
-            .bindPopup(
-              `<div style="min-width:220px"><b style="color:#fca5a5;">${em.title}</b><br/>ID: ${em.id} • ${em.type} (${em.location})<br/>Coords: ${em.coordinates.lat}, ${em.coordinates.lng}<br/>Severity: <b>${em.severity}</b> • Status: <b>${em.status}</b><br/>Affected: ${em.peopleAffected} • Units: ${em.assignedVehicleCode || 'Pending'}<br/>Resources: ${em.requiredSupplies.map((s) => `${s.quantity} ${s.item}`).join(', ')}</div>`
-            )
-            .addTo(group);
+          const m = L.marker([em.coordinates.lat, em.coordinates.lng], { icon }).bindPopup(
+            `<div style="min-width:220px"><b style="color:#fca5a5;">${em.title}</b><br/>ID: ${em.id} • ${em.type} (${em.location})<br/>Coords: ${em.coordinates.lat}, ${em.coordinates.lng}<br/>Severity: <b>${em.severity}</b> • Status: <b>${em.status}</b><br/>Affected: ${em.peopleAffected} • Units: ${em.assignedVehicleCode || 'Pending'}<br/>Resources: ${em.requiredSupplies.map((s) => `${s.quantity} ${s.item}`).join(', ')}</div>`
+          );
+          m.on('click', () => {
+            onSelectMarker?.({
+              id: em.id,
+              title: em.title,
+              category: `Emergency (${em.type})`,
+              location: em.location,
+              coordinates: em.coordinates,
+              status: em.status,
+              severity: em.severity,
+              assignedResources:
+                em.requiredSupplies.map((s) => `${s.quantity} ${s.item}`).join(', ') || 'Pending',
+              details: `${em.peopleAffected} affected • Unit: ${em.assignedVehicleCode || 'Pending'} • ${em.description}`,
+            });
+          });
+          m.addTo(group);
         });
       });
     }
@@ -447,11 +530,22 @@ export const CommandMap: React.FC<CommandMapProps> = ({
             `<div style="width:26px;height:26px;border-radius:999px;background:${bg};border:2px solid #ecfeff;display:flex;align-items:center;justify-content:center;color:#fff;font-size:10px;font-weight:800;box-shadow:0 0 12px ${bg};">V</div>`,
             26
           );
-          L.marker([veh.coordinates.lat, veh.coordinates.lng], { icon })
-            .bindPopup(
-              `<div style="min-width:210px"><b style="color:#6ee7b7;">${veh.code} • ${veh.type}</b><br/>Driver: ${veh.driverName}<br/>Coords: ${veh.coordinates.lat}, ${veh.coordinates.lng}<br/>Status: <b>${veh.status}</b>${veh.etaMinutes !== null ? ` • ETA ${veh.etaMinutes}m` : ''}<br/>Mission: ${veh.assignedDeliveryId || 'Standby'}</div>`
-            )
-            .addTo(group);
+          const m = L.marker([veh.coordinates.lat, veh.coordinates.lng], { icon }).bindPopup(
+            `<div style="min-width:210px"><b style="color:#6ee7b7;">${veh.code} • ${veh.type}</b><br/>Driver: ${veh.driverName}<br/>Coords: ${veh.coordinates.lat}, ${veh.coordinates.lng}<br/>Status: <b>${veh.status}</b>${veh.etaMinutes !== null ? ` • ETA ${veh.etaMinutes}m` : ''}<br/>Mission: ${veh.assignedDeliveryId || 'Standby'}</div>`
+          );
+          m.on('click', () => {
+            onSelectMarker?.({
+              id: veh.code,
+              title: `${veh.code} — ${veh.type}`,
+              category: 'Emergency Vehicle (Sim GPS)',
+              location: veh.currentLocation,
+              coordinates: veh.coordinates,
+              status: veh.status,
+              assignedResources: veh.assignedRouteName || 'Standby',
+              details: `Driver: ${veh.driverName} • Mission: ${veh.assignedDeliveryId || 'None'}${veh.etaMinutes !== null ? ` • ETA ${veh.etaMinutes}m` : ''}`,
+            });
+          });
+          m.addTo(group);
         });
       });
     }
@@ -502,8 +596,8 @@ export const CommandMap: React.FC<CommandMapProps> = ({
     }
   }, [state, layers, clusterEnabled, currentZoom, highlightedRouteWaypoints, searchPin]);
 
-  const toggleLayer = (key: LayerKey) => {
-    setLayers((prev) => ({ ...prev, [key]: !prev[key] }));
+  const toggleLayer = (key: GisLayerKey) => {
+    setInternalLayers((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const resetCenter = () => {
@@ -649,9 +743,9 @@ export const CommandMap: React.FC<CommandMapProps> = ({
       </div>
 
       {/* Collapsible 12 GIS Layers Strip */}
-      {showLayerPanel && (
+      {showLayerPanel && !hideInlineLayerStrip && (
         <div className="px-4 py-2.5 border-b border-cyan-500/10 bg-slate-950/60 flex flex-wrap items-center gap-1.5">
-          {LAYER_META.map(([key, label, dot]) => (
+          {GIS_LAYER_META.map(([key, label, dot]) => (
             <button
               key={key}
               onClick={() => toggleLayer(key)}
