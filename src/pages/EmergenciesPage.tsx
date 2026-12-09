@@ -27,6 +27,9 @@ const EMERGENCY_TYPES: EmergencyType[] = [
   'Earthquake',
   'Fire',
   'Medical Emergency',
+  'Road accident',
+  'Building damage',
+  'Missing-person report',
   'Other',
 ];
 
@@ -64,6 +67,7 @@ export const EmergenciesPage: React.FC = () => {
   const [autoDispatch, setAutoDispatch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [authorizingId, setAuthorizingId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<EmergencyStatus | 'All'>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [latestPlan, setLatestPlan] = useState<MissionPlan | null>(null);
@@ -495,14 +499,36 @@ export const EmergenciesPage: React.FC = () => {
                           </option>
                         ))}
                       </select>
-                      <button
-                        onClick={() => handleDelete(em.id)}
-                        disabled={!canDelete}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 disabled:opacity-30 transition"
-                        title={canDelete ? 'Delete emergency record' : 'Administrator role required to delete'}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+                      {confirmDeleteId === em.id ? (
+                        <div className="inline-flex items-center gap-1 bg-red-500/15 border border-red-500/40 rounded-lg px-2 py-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleDelete(em.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="text-[11px] font-semibold text-red-300 hover:text-red-200"
+                          >
+                            Confirm Delete
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="text-[11px] text-slate-400 hover:text-white ml-1"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteId(em.id)}
+                          disabled={!canDelete}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-red-400 hover:bg-red-500/10 disabled:opacity-30 transition"
+                          title={canDelete ? 'Delete emergency record' : 'Administrator role required to delete'}
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

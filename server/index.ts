@@ -24,6 +24,7 @@ import { store } from './store.js';
 import {
   deleteRecordFromSupabase,
   getSupabaseStatus,
+  lookupSosReportInSupabase,
   persistPublicSosToSupabase,
   supabaseWriter,
 } from './supabaseClient.js';
@@ -47,6 +48,9 @@ const VALID_EMERGENCY_TYPES: EmergencyType[] = [
   'Earthquake',
   'Fire',
   'Medical Emergency',
+  'Road accident',
+  'Building damage',
+  'Missing-person report',
   'Other',
 ];
 const VALID_SEVERITIES: SeverityLevel[] = ['Low', 'Medium', 'High', 'Critical'];
@@ -1641,18 +1645,59 @@ app.post(
   res.status(201).json(next);
 });
 
-// ---------------- PUBLIC SOS REPORTING ----------------
+// ---------------- PUBLIC SOS REPORTING & TRACKING ----------------
+app.get('/api/sos/track/:id', sosRateLimiter, async (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim().toUpperCase();
+  if (!/^SOS-\d{3,8}$/.test(id)) {
+    res.status(400).json({ error: 'Enter a valid SOS Report ID (e.g. SOS-912).' });
+    return;
+  }
+
+  const memMatch = store.getState().sosReports.find((s) => s.id.toUpperCase() === id);
+  const found = memMatch || (await lookupSosReportInSupabase(id));
+  if (!found) {
+    res.status(404).json({ error: `SOS Report ${id} was not found.` });
+    return;
+  }
+
+  res.json({
+    id: found.id,
+    category: found.category,
+    severity: found.severity || 'High',
+    location: found.location,
+    status: found.status,
+    possibleDuplicateOf: found.possibleDuplicateOf || null,
+    assignedEmergencyId: found.assignedEmergencyId || null,
+    attachmentName: found.attachmentName || null,
+    submittedAt: found.submittedAt,
+    isSimulated: found.isSimulated,
+  });
+});
+
 app.post('/api/sos', sosRateLimiter, async (req: Request, res: Response) => {
-  const { category, location, coordinates, description, peopleAffected, contact } = req.body || {};
+  const { category, severity, location, coordinates, description, peopleAffected, contact, attachmentName, attachmentDataUrl } = req.body || {};
   if (!location || typeof location !== 'string' || location.trim().length < 2 || !description || typeof description !== 'string' || description.trim().length < 5) {
     res.status(400).json({ error: 'Location (2+ chars) and description (5+ chars) are required for SOS submission.' });
     return;
   }
   const normalizedCategory: EmergencyType = VALID_EMERGENCY_TYPES.includes(category) ? category : 'Flood';
+  const normalizedSeverity: SeverityLevel = VALID_SEVERITIES.includes(severity) ? severity : 'High';
   const affectedCount = Number(peopleAffected) || 1;
   if (!Number.isFinite(affectedCount) || affectedCount < 1 || affectedCount > 100000) {
     res.status(400).json({ error: 'People affected must be between 1 and 100,000.' });
     return;
+  }
+
+  let safeAttachmentUrl: string | undefined;
+  let safeAttachmentName: string | undefined;
+  if (attachmentDataUrl) {
+    const rawUrl = String(attachmentDataUrl).trim();
+    if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(rawUrl) || rawUrl.length > 650000) {
+      res.status(400).json({ error: 'Image attachment must be PNG, JPEG, or WebP under ~450 KB.' });
+      return;
+    }
+    safeAttachmentUrl = rawUrl;
+    safeAttachmentName = String(attachmentName || 'evidence-image').trim().slice(0, 120);
   }
 
   const resolved = resolveCityCoordinates(String(location));
@@ -1682,10 +1727,13 @@ app.post('/api/sos', sosRateLimiter, async (req: Request, res: Response) => {
     createdSos = {
       id: `SOS-${Math.floor(910 + Math.random() * 880)}`,
       category: normalizedCategory,
+      severity: normalizedSeverity,
       location: String(location).trim().slice(0, 120),
       coordinates: coords,
       description: String(description).trim().slice(0, 600),
       peopleAffected: Math.round(affectedCount),
+      attachmentName: safeAttachmentName,
+      attachmentDataUrl: safeAttachmentUrl,
       contactProvided: Boolean(rawContact),
       contactMasked: masked,
       status: 'Submitted',
@@ -1698,15 +1746,21 @@ app.post('/api/sos', sosRateLimiter, async (req: Request, res: Response) => {
     draft.notifications.unshift(
       createNotification(
         'SOS Report',
-        'High',
+        normalizedSeverity,
         `Unverified SOS Received: ${createdSos.id}`,
-        `${createdSos.category} near ${createdSos.location} (${createdSos.peopleAffected} people). Requires operator verification.`
+        `${createdSos.category} (${normalizedSeverity}) near ${createdSos.location} (${createdSos.peopleAffected} people). Requires operator verification.`
       )
     );
   });
 
   if (createdSos) {
-    await persistPublicSosToSupabase(createdSos);
+    const persistRes = await persistPublicSosToSupabase(createdSos);
+    if (!persistRes.ok) {
+      res.status(502).json({
+        error: `SOS database persistence failed: ${persistRes.error || 'Database unavailable'}`,
+      });
+      return;
+    }
   }
   res.status(201).json({ sos: createdSos, state: next });
 });

@@ -4,6 +4,9 @@ export type EmergencyType =
   | 'Earthquake'
   | 'Fire'
   | 'Medical Emergency'
+  | 'Road accident'
+  | 'Building damage'
+  | 'Missing-person report'
   | 'Other';
 
 export type SeverityLevel = 'Low' | 'Medium' | 'High' | 'Critical';
@@ -358,10 +361,13 @@ export type SosStatus = 'Submitted' | 'Under Review' | 'Verified' | 'Assigned' |
 export interface SosReport {
   id: string;
   category: EmergencyType;
+  severity?: SeverityLevel;
   location: string;
   coordinates: Coordinates;
   description: string;
   peopleAffected: number;
+  attachmentName?: string;
+  attachmentDataUrl?: string;
   contactProvided: boolean;
   contactMasked?: string;
   status: SosStatus;

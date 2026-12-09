@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useState } from 'react';
 import { Loader2, RefreshCw, ShieldCheck, UserCheck } from 'lucide-react';
 import { AppProvider, useApp } from './context/AppContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { Layout } from './components/Layout';
 import { ToastContainer } from './components/ToastContainer';
 import { LoginPage } from './pages/LoginPage';
@@ -236,9 +237,11 @@ const AppContent: React.FC = () => {
 
 export function App() {
   return (
-    <AppProvider>
-      <AppContent />
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <AppContent />
+      </AppProvider>
+    </ErrorBoundary>
   );
 }
 

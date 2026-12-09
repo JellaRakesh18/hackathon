@@ -282,16 +282,33 @@ export const api = {
 
   submitSos: (payload: {
     category: EmergencyType;
+    severity?: SeverityLevel;
     location: string;
     coordinates?: Coordinates;
     description: string;
     peopleAffected: number;
     contact?: string;
+    attachmentName?: string;
+    attachmentDataUrl?: string;
   }) =>
     request<{ sos: unknown; state: AppStateSnapshot }>('/api/sos', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+
+  trackSos: (id: string) =>
+    request<{
+      id: string;
+      category: EmergencyType;
+      severity: SeverityLevel;
+      location: string;
+      status: SosStatus;
+      possibleDuplicateOf: string | null;
+      assignedEmergencyId: string | null;
+      attachmentName: string | null;
+      submittedAt: string;
+      isSimulated: boolean;
+    }>(`/api/sos/track/${encodeURIComponent(id)}`),
 
   updateSos: (
     id: string,

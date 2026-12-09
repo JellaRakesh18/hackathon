@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Bell, CheckCheck, Shield, SlidersHorizontal } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Bell, CheckCheck, Info, Shield, SlidersHorizontal } from 'lucide-react';
 import { NotificationCategory } from '../../shared/types';
 import { useApp } from '../context/AppContext';
 import { StatusBadge } from '../components/StatusBadge';
@@ -22,6 +22,14 @@ export const NotificationsPage: React.FC = () => {
   const { state, setState, pushToast, role } = useApp();
   const [catFilter, setCatFilter] = useState<'All' | NotificationCategory>('All');
   const [showPrefs, setShowPrefs] = useState(false);
+  const [smsConfigured, setSmsConfigured] = useState(false);
+
+  useEffect(() => {
+    api
+      .getPhoneAuthStatus()
+      .then((s) => setSmsConfigured(Boolean(s.phoneEnabled)))
+      .catch(() => {});
+  }, []);
   const [prefs, setPrefs] = useState({
     criticalSound: true,
     weatherAlerts: true,
@@ -85,6 +93,17 @@ export const NotificationsPage: React.FC = () => {
             Mark All Read
           </button>
         </div>
+      </div>
+
+      <div className="p-3 rounded-xl bg-slate-900/80 border border-cyan-500/20 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className="flex items-center gap-2 text-slate-200">
+          <Info className="w-4 h-4 text-cyan-400 shrink-0" />
+          <b>Notification Channels:</b> In-App Real-Time Feed is <b>Active</b>.{' '}
+          {smsConfigured
+            ? 'SMS Alert Provider Connected.'
+            : 'External SMS / Email / Push dispatch is NOT configured — using In-App Alert Fallback only.'}
+        </span>
+        <StatusBadge label={smsConfigured ? 'In-App + SMS Active' : 'In-App Fallback Only'} tone={smsConfigured ? 'success' : 'medium'} />
       </div>
 
       {showPrefs && (

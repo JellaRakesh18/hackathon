@@ -113,21 +113,56 @@ async function runTests() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        category: 'Flood',
+        category: 'Road accident',
+        severity: 'Critical',
         location: 'Vijayawada',
         description: 'Automated verification test SOS report (Simulated)',
         peopleAffected: 12,
         contact: '+919876543210',
+        attachmentName: 'pixel.png',
+        attachmentDataUrl:
+          'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
       }),
     });
     assert.equal(validSosRes.status, 201);
     const sosPayload = (await validSosRes.json()) as {
-      sos: { id: string; status: string; contactMasked: string };
+      sos: { id: string; status: string; contactMasked: string; category: string; severity: string };
     };
     assert.equal(sosPayload.sos.status, 'Submitted');
+    assert.equal(sosPayload.sos.category, 'Road accident');
+    assert.equal(sosPayload.sos.severity, 'Critical');
     assert.equal(sosPayload.sos.contactMasked, '+91****3210');
 
-    console.log(`   [PASS] Express API, RBAC 401, Security Headers, OTP Rate Limit & Public SOS (${sosPayload.sos.id}) passed`);
+    // Public Report Tracker verification (non-PII)
+    const badTrack = await fetch(`${base}/api/sos/track/invalid-id`);
+    assert.equal(badTrack.status, 400);
+
+    const missingTrack = await fetch(`${base}/api/sos/track/SOS-999999`);
+    assert.equal(missingTrack.status, 404);
+
+    const trackRes = await fetch(`${base}/api/sos/track/${sosPayload.sos.id}`);
+    assert.equal(trackRes.status, 200);
+    const tracked = (await trackRes.json()) as { id: string; status: string; category: string; attachmentName: string };
+    assert.equal(tracked.id, sosPayload.sos.id);
+    assert.equal(tracked.status, 'Submitted');
+    assert.equal(tracked.attachmentName, 'pixel.png');
+    assert.equal((tracked as unknown as Record<string, unknown>).contactMasked, undefined, 'Tracker must not expose contact PII');
+
+    // Invalid attachment must reject 400
+    const badAttach = await fetch(`${base}/api/sos`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'Fire',
+        location: 'Chennai',
+        description: 'Invalid attachment verification test',
+        peopleAffected: 3,
+        attachmentDataUrl: 'data:text/html;base64,PHNjcmlwdD4=',
+      }),
+    });
+    assert.equal(badAttach.status, 400);
+
+    console.log(`   [PASS] Express API, RBAC 401, Security Headers, OTP Rate Limit, SOS Attachment & Tracker (${sosPayload.sos.id}) passed`);
   } finally {
     server.close();
   }

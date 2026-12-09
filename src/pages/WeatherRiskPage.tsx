@@ -65,6 +65,9 @@ export const WeatherRiskPage: React.FC = () => {
           ? 'Dharmavaram, Peripheral Rural Mandals'
           : `${city} Metro & Supply Corridors`,
       supportingData: `${incidents.length} historical/active incident(s), 48h live precip ${live?.past48hRainMm ?? 0} mm`,
+      missingData: live?.isLiveVerified
+        ? 'Missing: live CWC river-gauge & real-time road sensor telemetry (using simulated hydrological baseline).'
+        : 'Missing: live Open-Meteo telemetry unavailable right now + live hydrological gauge feed.',
       confidence: live?.isLiveVerified ? '78% (Live Weather + Sim History)' : '62% (Simulated Only)',
     };
   });
@@ -152,6 +155,9 @@ export const WeatherRiskPage: React.FC = () => {
               <div className="text-cyan-300 font-medium">{r.hazardType}</div>
               <div className="text-slate-300">Potentially Affected: {r.affectedAreas}</div>
               <div className="text-slate-400">Supporting Data: {r.supportingData}</div>
+              <div className="text-[11px] text-amber-300/90 bg-amber-500/10 px-2.5 py-1.5 rounded-lg border border-amber-500/20">
+                <b>Uncertainty / Missing Data:</b> {r.missingData}
+              </div>
               <div className="text-[11px] text-slate-500 pt-1 border-t border-slate-800">
                 Confidence: {r.confidence}
               </div>

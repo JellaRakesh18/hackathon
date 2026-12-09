@@ -64,6 +64,12 @@ export function parseNaturalLanguageEmergency(prompt: string): ParsedMissionInpu
   if (lower.includes('cyclone') || lower.includes('storm') || lower.includes('hurricane')) type = 'Cyclone';
   else if (lower.includes('earthquake') || lower.includes('tremor') || lower.includes('quake')) type = 'Earthquake';
   else if (lower.includes('fire') || lower.includes('blaze') || lower.includes('smoke')) type = 'Fire';
+  else if (lower.includes('accident') || lower.includes('collision') || lower.includes('highway crash'))
+    type = 'Road accident';
+  else if (lower.includes('building') || lower.includes('collapse') || lower.includes('structural'))
+    type = 'Building damage';
+  else if (lower.includes('missing') || lower.includes('lost person') || lower.includes('trapped person'))
+    type = 'Missing-person report';
   else if (lower.includes('medical') || lower.includes('outbreak') || lower.includes('heatwave') || lower.includes('injury'))
     type = 'Medical Emergency';
   else if (lower.includes('flood') || lower.includes('inundat') || lower.includes('rain')) type = 'Flood';

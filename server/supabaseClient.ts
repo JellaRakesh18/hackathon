@@ -306,10 +306,13 @@ export async function loadSnapshotFromSupabase(): Promise<Partial<AppStateSnapsh
         ? sosRes.data.map((s) => ({
             id: s.id,
             category: s.category,
+            severity: s.severity || 'High',
             location: s.location,
             coordinates: s.coordinates,
             description: s.description,
             peopleAffected: s.people_affected,
+            attachmentName: s.attachment_name || undefined,
+            attachmentDataUrl: s.attachment_url || undefined,
             contactProvided: s.contact_provided,
             contactMasked: s.contact_masked || undefined,
             status: s.status,
@@ -603,10 +606,13 @@ export async function syncSnapshotToSupabase(
         (state.sosReports || []).slice(0, 50).map((s) => ({
           id: s.id,
           category: s.category,
+          severity: s.severity || 'High',
           location: s.location,
           coordinates: s.coordinates,
           description: s.description,
           people_affected: s.peopleAffected,
+          attachment_name: s.attachmentName ?? null,
+          attachment_url: s.attachmentDataUrl ?? null,
           contact_provided: s.contactProvided,
           contact_masked: s.contactMasked ?? null,
           status: s.status,
@@ -720,10 +726,13 @@ export async function persistPublicSosToSupabase(sos: SosReport): Promise<{ ok: 
   const { error } = await client.from('sos_reports').insert({
     id: sos.id,
     category: sos.category,
+    severity: sos.severity || 'High',
     location: sos.location,
     coordinates: sos.coordinates,
     description: sos.description,
     people_affected: sos.peopleAffected,
+    attachment_name: sos.attachmentName ?? null,
+    attachment_url: sos.attachmentDataUrl ?? null,
     contact_provided: sos.contactProvided,
     contact_masked: sos.contactMasked ?? null,
     status: 'Submitted',
@@ -741,4 +750,28 @@ export async function persistPublicSosToSupabase(sos: SosReport): Promise<{ ok: 
   }
   lastSyncedAt = new Date().toISOString();
   return { ok: true };
+}
+
+export async function lookupSosReportInSupabase(id: string): Promise<SosReport | null> {
+  const client = supabaseWriter || supabaseReader;
+  if (!client) return null;
+  const { data, error } = await client.from('sos_reports').select('*').eq('id', id).maybeSingle();
+  if (error || !data) return null;
+  return {
+    id: data.id,
+    category: data.category,
+    severity: data.severity || 'High',
+    location: data.location,
+    coordinates: data.coordinates,
+    description: data.description,
+    peopleAffected: data.people_affected,
+    attachmentName: data.attachment_name || undefined,
+    contactProvided: data.contact_provided,
+    status: data.status,
+    possibleDuplicateOf: data.possible_duplicate_of || null,
+    verifiedBy: data.verified_by || undefined,
+    assignedEmergencyId: data.assigned_emergency_id || undefined,
+    submittedAt: data.submitted_at,
+    isSimulated: data.is_simulated,
+  };
 }
