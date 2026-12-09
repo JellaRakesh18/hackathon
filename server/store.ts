@@ -3,6 +3,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AppStateSnapshot } from '../shared/types.js';
 import { createInitialState } from './seedData.js';
+import {
+  getSupabaseStatus,
+  loadSnapshotFromSupabase,
+  syncSnapshotToSupabase,
+} from './supabaseClient.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -11,9 +16,27 @@ const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
 class PersistentStore {
   private state: AppStateSnapshot;
+  private supabaseHydrated = false;
 
   constructor() {
     this.state = this.load();
+    void this.hydrateFromSupabase();
+  }
+
+  private async hydrateFromSupabase(): Promise<void> {
+    const status = getSupabaseStatus();
+    if (!status.configured) return;
+
+    const remote = await loadSnapshotFromSupabase();
+    if (remote) {
+      this.state = {
+        ...this.state,
+        ...remote,
+      };
+      this.saveLocal(this.state);
+      this.supabaseHydrated = true;
+      console.log(`[RescueNet Supabase] Hydrated live data from project ${status.projectRef}`);
+    }
   }
 
   private load(): AppStateSnapshot {
@@ -32,11 +55,11 @@ class PersistentStore {
       console.warn('[RescueNet Store] Failed to read persisted store.json, re-seeding:', err);
     }
     const initial = createInitialState();
-    this.save(initial);
+    this.saveLocal(initial);
     return initial;
   }
 
-  private save(nextState: AppStateSnapshot): void {
+  private saveLocal(nextState: AppStateSnapshot): void {
     try {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -51,15 +74,21 @@ class PersistentStore {
     return this.state;
   }
 
+  public isSupabaseHydrated(): boolean {
+    return this.supabaseHydrated;
+  }
+
   public update(mutator: (draft: AppStateSnapshot) => void): AppStateSnapshot {
     mutator(this.state);
-    this.save(this.state);
+    this.saveLocal(this.state);
+    void syncSnapshotToSupabase(this.state);
     return this.state;
   }
 
   public resetToSeed(): AppStateSnapshot {
     this.state = createInitialState();
-    this.save(this.state);
+    this.saveLocal(this.state);
+    void syncSnapshotToSupabase(this.state);
     return this.state;
   }
 }

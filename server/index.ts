@@ -15,6 +15,7 @@ import {
   SupplyCategory,
 } from '../shared/types.js';
 import { store } from './store.js';
+import { getSupabaseStatus, supabaseWriter } from './supabaseClient.js';
 import { CITY_COORDINATES, computeStockStatus } from './seedData.js';
 import { resolveCityCoordinates, runMultiAgentSwarm } from './agentEngine.js';
 
@@ -43,12 +44,24 @@ function createNotification(
 }
 
 app.get('/api/health', (_req: Request, res: Response) => {
+  const supa = getSupabaseStatus();
   res.json({
     ok: true,
     service: 'RescueNet AI API',
-    persistence: process.env.MONGODB_URI ? 'Configured URI (local mirror active)' : 'Persistent JSON Store',
+    persistence: supa.configured ? supa.mode : 'Persistent JSON Store',
+    supabase: {
+      ...supa,
+      hydrated: store.isSupabaseHydrated(),
+    },
     aiMode: process.env.OPENAI_API_KEY ? 'Hybrid LLM + Rule-Based Swarm' : 'Deterministic Rule-Based Swarm',
     mapMode: process.env.MAPTILER_API_KEY || process.env.CARTO_API_KEY ? 'Authenticated Proxy' : 'Free Keyless Demo Basemap',
+  });
+});
+
+app.get('/api/supabase/status', (_req: Request, res: Response) => {
+  res.json({
+    ...getSupabaseStatus(),
+    hydrated: store.isSupabaseHydrated(),
   });
 });
 
@@ -244,6 +257,9 @@ app.delete('/api/emergencies/:id', (req: Request, res: Response) => {
     res.status(404).json({ error: `Emergency ${id} not found.` });
     return;
   }
+  if (supabaseWriter) {
+    void supabaseWriter.from('emergencies').delete().eq('id', id);
+  }
   res.json(next);
 });
 
@@ -352,6 +368,9 @@ app.delete('/api/inventory/:id', (req: Request, res: Response) => {
   if (!removed) {
     res.status(404).json({ error: `Inventory item ${id} not found.` });
     return;
+  }
+  if (supabaseWriter) {
+    void supabaseWriter.from('inventory_items').delete().eq('id', id);
   }
   res.json(next);
 });

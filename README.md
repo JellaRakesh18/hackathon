@@ -35,7 +35,7 @@ RescueNet AI is a full-stack, multi-agent Emergency Operations Centre web applic
 
 - **Frontend**: React 18, Vite, TypeScript, Tailwind CSS v4, Lucide React, Recharts, Leaflet
 - **Backend**: Node.js, Express, TypeScript (`tsx`)
-- **Persistence**: Local persistent JSON store (`server/data/store.json`, auto-created on first run)
+- **Database & Persistence**: Supabase Postgres (`@supabase/supabase-js`) with Row-Level Security + local JSON cache (`server/data/store.json`)
 
 ---
 
@@ -46,10 +46,13 @@ RescueNet AI is a full-stack, multi-agent Emergency Operations Centre web applic
    npm install
    ```
 
-2. **(Optional) Configure environment variables**:
-   Copy `.env.example` to `.env` if you want to customize `PORT` (defaults to `3001`) or attach optional backend-only keys (`OPENAI_API_KEY`, `MONGODB_URI`, `MAPTILER_API_KEY`, `CARTO_API_KEY`).
+2. **Configure environment variables**:
+   Copy `.env.example` to `.env` and fill in your Supabase credentials (never expose `SUPABASE_SERVICE_ROLE_KEY` in frontend code):
+   - `SUPABASE_URL`: Your Supabase project API URL
+   - `SUPABASE_PUBLISHABLE_KEY`: Publishable key for read hydration
+   - `SUPABASE_SERVICE_ROLE_KEY` *(optional for full cloud write sync)*: Service role / secret key from **Supabase Dashboard → Project Settings → API Keys**
    - **Map Provider & Security**: Never place map keys in `VITE_*` variables or frontend code. When `MAPTILER_API_KEY` or `CARTO_API_KEY` is set in `.env`, the Express backend proxies map tiles through `/api/map/tiles/:z/:x/:y` so secrets stay on the server. When omitted, RescueNet AI automatically uses the **free keyless Esri World Dark Gray Canvas + Reference** basemap (avoiding CARTO's unauthenticated `"API KEY REQUIRED"` watermark).
-   The platform works completely out of the box without any external API keys using its deterministic multi-agent engine and persistent JSON store.
+   The platform works out of the box even without external AI or map keys using its deterministic multi-agent engine and local JSON mirror.
 
 3. **Run in development mode (Frontend + Backend)**:
    ```bash

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -9,6 +9,7 @@ import {
   Building2,
   ClipboardList,
   Compass,
+  Database,
   Menu,
   Pause,
   Play,
@@ -44,6 +45,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     tickVehicles,
   } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [supaInfo, setSupaInfo] = useState<{ configured: boolean; projectRef: string | null; writeEnabled: boolean } | null>(null);
+
+  useEffect(() => {
+    fetch('/api/supabase/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) setSupaInfo(data);
+      })
+      .catch(() => {});
+  }, []);
 
   const getBadgeCount = (key?: string): number => {
     if (!state || !key) return 0;
@@ -118,6 +129,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </nav>
 
       <div className="p-3 border-t border-cyan-500/15 space-y-2 bg-slate-950/40">
+        {supaInfo?.configured && (
+          <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-[11px] text-emerald-200 flex items-center gap-2">
+            <Database className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span className="truncate">
+              Supabase: <b>{supaInfo.projectRef}</b> ({supaInfo.writeEnabled ? 'R/W' : 'Read'})
+            </span>
+          </div>
+        )}
         <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200/90 flex items-start gap-2">
           <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
           <span>Simulation Mode: Fictional Indian corridor demo dataset.</span>
